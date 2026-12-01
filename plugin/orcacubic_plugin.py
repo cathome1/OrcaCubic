@@ -7,7 +7,7 @@
 # name = "OrcaCubic (Anycubic Cloud)"
 # description = "Remote printing, live dashboard, WebRTC camera & timelapses for Anycubic Cloud FDM printers"
 # author = "cathome1"
-# version = "0.5.0"
+# version = "0.5.1"
 # ///
 
 """OrcaSlicer 2.5+ plugin for Anycubic Cloud (all Anycubic Cloud FDM printers)."""
@@ -1101,6 +1101,47 @@ _PAGE_HTML = """<!DOCTYPE html>
     </div>
     <div id="cloudFilesList" class="sub" data-i18n="login_to_see_files">Войдите в аккаунт, чтобы увидеть файлы в облаке.</div>
   </div>
+
+  <div class="card">
+    <details id="cfgDetails">
+      <summary style="cursor:pointer; font-size:15px; font-weight:600; color:var(--text);" data-i18n="cfg_title">Анализатор printer.cfg (карта стола и калибровки)</summary>
+      <p class="sub" style="margin:8px 0 10px;" data-i18n="cfg_hint">Загрузите printer.cfg (например, с флешки после 1_download_cfg.gcode) — всё анализируется локально.</p>
+      <div class="row" style="margin-bottom:10px;">
+        <label class="secondary" style="display:inline-block; padding:8px 14px; border-radius:6px; cursor:pointer; background:#343840; border:1px solid #444954; font-size:13px; font-weight:600;">
+          <span data-i18n="cfg_load_btn">Загрузить printer.cfg</span>
+          <input id="cfgFileInput" type="file" accept=".cfg,.txt,.conf,text/plain" style="display:none;" onchange="handleCfgFile(this)" />
+        </label>
+        <button class="secondary" style="padding:8px 12px; font-size:12px;" data-i18n="cfg_paste_toggle" onclick="toggleCfgPaste()">Вставить текст</button>
+        <button id="btnCfgClear" class="secondary" style="padding:8px 12px; font-size:12px; display:none;" data-i18n="cfg_clear" onclick="clearPrinterCfg()">Очистить</button>
+        <span id="cfgFileName" class="sub"></span>
+      </div>
+      <div id="cfgPasteBox" style="display:none; margin-bottom:10px;">
+        <textarea id="cfgPasteInput" rows="5" data-i18n-placeholder="cfg_paste_ph" placeholder="Вставьте содержимое printer.cfg (или секцию [bed_mesh default])..." style="width:100%; box-sizing:border-box; padding:8px; border-radius:6px; border:1px solid var(--border); background:#181a1e; color:var(--text); font-family:ui-monospace,monospace; font-size:12px; resize:vertical;"></textarea>
+        <div class="row" style="margin-top:6px;">
+          <button style="padding:6px 12px; font-size:12px;" data-i18n="cfg_analyze_btn" onclick="analyzePastedCfg()">Анализировать</button>
+        </div>
+      </div>
+      <div id="cfgResult" style="display:none;">
+        <div id="cfgMeshSection" style="display:none; margin-bottom:14px;">
+          <div class="row" style="justify-content:space-between; margin-bottom:8px;">
+            <div class="row">
+              <strong style="font-size:13px;" data-i18n="cfg_mesh_title">Карта стола (Bed Mesh)</strong>
+              <select id="cfgMeshSelect" onchange="renderCfgMesh()" style="padding:4px 8px; border-radius:6px; border:1px solid var(--border); background:#181a1e; color:var(--text); font-size:12px;"></select>
+            </div>
+            <div class="row">
+              <button id="btnMesh2d" class="secondary" style="padding:4px 10px; font-size:12px;" onclick="setMeshView('2d')">2D</button>
+              <button id="btnMesh3d" class="secondary" style="padding:4px 10px; font-size:12px;" onclick="setMeshView('3d')">3D</button>
+            </div>
+          </div>
+          <div style="display:flex; flex-wrap:wrap; gap:12px; align-items:flex-start;">
+            <canvas id="cfgMeshCanvas" width="460" height="320" style="max-width:100%; border-radius:8px; border:1px solid var(--border); background:#121417;"></canvas>
+            <div id="cfgMeshStats" style="flex:1; min-width:210px; font-size:12px;"></div>
+          </div>
+        </div>
+        <div id="cfgCalibGrid" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:8px;"></div>
+      </div>
+    </details>
+  </div>
 </div>
 
 <script>
@@ -1208,7 +1249,34 @@ _PAGE_HTML = """<!DOCTYPE html>
       enter_token: 'Enter XX-Token.',
       life_total: 'Total: ',
       life_filament: 'Filament: ',
-      life_prints: 'Prints: '
+      life_prints: 'Prints: ',
+      cfg_title: 'printer.cfg Analyzer (Bed Mesh & Calibrations)',
+      cfg_hint: 'Load your Klipper printer.cfg (e.g. from USB after 1_download_cfg.gcode) — analyzed 100% locally.',
+      cfg_load_btn: 'Load printer.cfg',
+      cfg_paste_toggle: 'Paste text',
+      cfg_clear: 'Clear',
+      cfg_paste_ph: 'Paste printer.cfg contents (or [bed_mesh default] section)...',
+      cfg_analyze_btn: 'Analyze',
+      cfg_mesh_title: 'Bed Mesh',
+      cfg_min: 'Min',
+      cfg_max: 'Max',
+      cfg_range: 'Range (Variance)',
+      cfg_tilt_x: 'X Tilt (L → R)',
+      cfg_tilt_y: 'Y Tilt (Front → Back)',
+      cfg_corners: 'Corners vs center',
+      cfg_quality_great: 'Excellent (< 0.15 mm)',
+      cfg_quality_ok: 'Good (0.15–0.35 mm)',
+      cfg_quality_warn: 'Consider leveling (> 0.35 mm)',
+      cfg_no_data: 'No Klipper sections found in this file.',
+      cfg_front: 'Front',
+      cfg_back: 'Back',
+      cfg_left: 'Left',
+      cfg_right: 'Right',
+      cfg_sec_probe: 'Probe & Z-Offset',
+      cfg_sec_shaper: 'Input Shaper',
+      cfg_sec_pid: 'PID Tuning',
+      cfg_sec_limits: 'Kinematics & Limits',
+      cfg_sec_extruder: 'Extruder & Build Volume'
     },
     ru: {
       checking_status: 'Проверка состояния...',
@@ -1313,7 +1381,34 @@ _PAGE_HTML = """<!DOCTYPE html>
       enter_token: 'Введите XX-Token.',
       life_total: 'Наработано: ',
       life_filament: 'Пластик: ',
-      life_prints: 'Печатей: '
+      life_prints: 'Печатей: ',
+      cfg_title: 'Анализатор printer.cfg (карта стола и калибровки)',
+      cfg_hint: 'Загрузите printer.cfg (например, с флешки после 1_download_cfg.gcode) — всё анализируется локально.',
+      cfg_load_btn: 'Загрузить printer.cfg',
+      cfg_paste_toggle: 'Вставить текст',
+      cfg_clear: 'Очистить',
+      cfg_paste_ph: 'Вставьте содержимое printer.cfg (или секцию [bed_mesh default])...',
+      cfg_analyze_btn: 'Анализировать',
+      cfg_mesh_title: 'Карта стола (Bed Mesh)',
+      cfg_min: 'Мин',
+      cfg_max: 'Макс',
+      cfg_range: 'Разброс (перекос)',
+      cfg_tilt_x: 'Наклон X (Л → П)',
+      cfg_tilt_y: 'Наклон Y (Перед → Зад)',
+      cfg_corners: 'Углы отн. центра',
+      cfg_quality_great: 'Отлично (< 0.15 мм)',
+      cfg_quality_ok: 'Нормально (0.15–0.35 мм)',
+      cfg_quality_warn: 'Стоит выровнять (> 0.35 мм)',
+      cfg_no_data: 'Секции Klipper в этом файле не найдены.',
+      cfg_front: 'Перед',
+      cfg_back: 'Зад',
+      cfg_left: 'Лево',
+      cfg_right: 'Право',
+      cfg_sec_probe: 'Датчик и Z-Offset',
+      cfg_sec_shaper: 'Input Shaper',
+      cfg_sec_pid: 'PID-калибровка',
+      cfg_sec_limits: 'Кинематика и лимиты',
+      cfg_sec_extruder: 'Экструдер и область печати'
     }
   };
   let _lang = (navigator.language || '').toLowerCase().startsWith('ru') ? 'ru' : 'en';
@@ -1333,6 +1428,7 @@ _PAGE_HTML = """<!DOCTYPE html>
     if (stepsEl) stepsEl.innerHTML = t('manual_token_steps');
     const hintEl = document.getElementById('modeHint');
     if (hintEl) hintEl.innerHTML = t('mode_hint');
+    if (_cfgParsed) { renderCfgMesh(); renderCfgCalibrations(); }
     const btnLang = document.getElementById('btnLang');
     if (btnLang) btnLang.textContent = _lang === 'ru' ? 'EN' : 'RU';
   }
@@ -2146,8 +2242,381 @@ _PAGE_HTML = """<!DOCTYPE html>
       }
     });
   }
+  // --- Klipper printer.cfg Analyzer (Bed Mesh 2D/3D + Calibrations) ---
+  let _cfgParsed = null;
+  let _cfgMeshView = '2d';
+  const _CFG_STORE_KEY = 'orcacubic_printer_cfg_v1';
+
+  function toggleCfgPaste() {
+    const box = document.getElementById('cfgPasteBox');
+    if (box) box.style.display = box.style.display === 'none' ? 'block' : 'none';
+  }
+  function setMeshView(mode) {
+    _cfgMeshView = mode === '3d' ? '3d' : '2d';
+    const b2 = document.getElementById('btnMesh2d');
+    const b3 = document.getElementById('btnMesh3d');
+    if (b2) b2.style.borderColor = _cfgMeshView === '2d' ? 'var(--accent)' : '';
+    if (b3) b3.style.borderColor = _cfgMeshView === '3d' ? 'var(--accent)' : '';
+    renderCfgMesh();
+  }
+  function handleCfgFile(input) {
+    const file = input && input.files && input.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = function() {
+      const text = String(reader.result || '');
+      loadPrinterCfgText(text, file.name);
+    };
+    reader.readAsText(file);
+    input.value = '';
+  }
+  function analyzePastedCfg() {
+    const ta = document.getElementById('cfgPasteInput');
+    const text = ta ? ta.value : '';
+    if (!text.trim()) return;
+    loadPrinterCfgText(text, 'pasted printer.cfg');
+    const box = document.getElementById('cfgPasteBox');
+    if (box) box.style.display = 'none';
+  }
+  function clearPrinterCfg() {
+    _cfgParsed = null;
+    try { localStorage.removeItem(_CFG_STORE_KEY); } catch (e) {}
+    const res = document.getElementById('cfgResult');
+    if (res) res.style.display = 'none';
+    const fn = document.getElementById('cfgFileName');
+    if (fn) fn.textContent = '';
+    const clr = document.getElementById('btnCfgClear');
+    if (clr) clr.style.display = 'none';
+  }
+  function parseKlipperConfig(text) {
+    const sections = {};
+    let curSec = null;
+    let curKey = null;
+    const lines = String(text || '').replace(/\\r\\n/g, '\\n').split('\\n');
+    for (let i = 0; i < lines.length; i++) {
+      let raw = lines[i];
+      let isSaved = false;
+      if (raw.startsWith('#*#')) {
+        isSaved = true;
+        raw = raw.slice(3);
+      }
+      if (!isSaved) {
+        const hashIdx = raw.indexOf('#');
+        const semiIdx = raw.indexOf(';');
+        let cut = -1;
+        if (hashIdx !== -1) cut = hashIdx;
+        if (semiIdx !== -1 && (cut === -1 || semiIdx < cut)) cut = semiIdx;
+        if (cut !== -1) raw = raw.slice(0, cut);
+      }
+      if (!raw.trim()) continue;
+      const trimmed = raw.trim();
+      const secMatch = trimmed.match(/^\\[([^\\]]+)\\]$/);
+      if (secMatch) {
+        curSec = secMatch[1].trim();
+        if (!sections[curSec]) sections[curSec] = {};
+        curKey = null;
+        continue;
+      }
+      if (!curSec) continue;
+      if ((raw[0] === ' ' || raw[0] === '\\t') && curKey) {
+        sections[curSec][curKey] = (sections[curSec][curKey] ? sections[curSec][curKey] + '\\n' : '') + trimmed;
+        continue;
+      }
+      const sepMatch = trimmed.match(/^([A-Za-z0-9_.-]+)\\s*[:=]\\s*(.*)$/);
+      if (sepMatch) {
+        curKey = sepMatch[1].trim().toLowerCase();
+        sections[curSec][curKey] = sepMatch[2].trim();
+      }
+    }
+    const meshes = [];
+    Object.keys(sections).forEach(function(secName) {
+      if (secName.toLowerCase().startsWith('bed_mesh ')) {
+        const s = sections[secName];
+        if (!s.points) return;
+        const rows = [];
+        s.points.split('\\n').forEach(function(line) {
+          const vals = line.split(',').map(function(v) { return parseFloat(v.trim()); }).filter(function(n) { return !isNaN(n); });
+          if (vals.length) rows.push(vals);
+        });
+        if (rows.length >= 2 && rows[0].length >= 2) {
+          meshes.push({
+            name: secName.slice(9).trim() || 'default',
+            rows: rows,
+            min_x: parseFloat(s.min_x),
+            max_x: parseFloat(s.max_x),
+            min_y: parseFloat(s.min_y),
+            max_y: parseFloat(s.max_y),
+            algo: s.algo || ''
+          });
+        }
+      }
+    });
+    return { sections: sections, meshes: meshes };
+  }
+  function _meshColor(norm) {
+    // norm in [0..1]: 0=blue (low), 0.5=green (flat), 1=red (high)
+    const c = Math.max(0, Math.min(1, norm));
+    let r = 0, g = 0, b = 0;
+    if (c < 0.25) {
+      const k = c / 0.25;
+      r = 35; g = Math.round(90 + 135 * k); b = Math.round(235 - 20 * k);
+    } else if (c < 0.5) {
+      const k = (c - 0.25) / 0.25;
+      r = Math.round(35 + 25 * k); g = Math.round(225 - 15 * k); b = Math.round(215 - 135 * k);
+    } else if (c < 0.75) {
+      const k = (c - 0.5) / 0.25;
+      r = Math.round(60 + 185 * k); g = Math.round(210 - 15 * k); b = Math.round(80 - 45 * k);
+    } else {
+      const k = (c - 0.75) / 0.25;
+      r = Math.round(245 - 10 * k); g = Math.round(195 - 135 * k); b = Math.round(35 + 20 * k);
+    }
+    return 'rgb(' + r + ',' + g + ',' + b + ')';
+  }
+  function _fmtSigned(v) {
+    return (v >= 0 ? '+' : '') + v.toFixed(3);
+  }
+  function renderCfgMesh() {
+    const secEl = document.getElementById('cfgMeshSection');
+    if (!_cfgParsed || !_cfgParsed.meshes.length) {
+      if (secEl) secEl.style.display = 'none';
+      return;
+    }
+    secEl.style.display = 'block';
+    const sel = document.getElementById('cfgMeshSelect');
+    const idx = Math.max(0, Math.min(_cfgParsed.meshes.length - 1, parseInt(sel.value || '0', 10) || 0));
+    const mesh = _cfgParsed.meshes[idx];
+    const rows = mesh.rows;
+    const ny = rows.length;
+    const nx = rows[0].length;
+    let minV = Infinity, maxV = -Infinity, sumV = 0, cnt = 0;
+    for (let y = 0; y < ny; y++) {
+      for (let x = 0; x < nx; x++) {
+        const v = rows[y][x];
+        if (v < minV) minV = v;
+        if (v > maxV) maxV = v;
+        sumV += v; cnt += 1;
+      }
+    }
+    const range = maxV - minV;
+    const span = range > 1e-6 ? range : 1;
+
+    const canvas = document.getElementById('cfgMeshCanvas');
+    const ctx = canvas.getContext('2d');
+    const W = canvas.width, H = canvas.height;
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = '#121417';
+    ctx.fillRect(0, 0, W, H);
+
+    if (_cfgMeshView === '2d') {
+      const padL = 38, padT = 26, padR = 72, padB = 30;
+      const plotW = W - padL - padR;
+      const plotH = H - padT - padB;
+      const cellW = plotW / nx;
+      const cellH = plotH / ny;
+      for (let y = 0; y < ny; y++) {
+        const drawRow = ny - 1 - y; // y=0 is Front (bottom), y=ny-1 is Back (top)
+        for (let x = 0; x < nx; x++) {
+          const v = rows[y][x];
+          const norm = (v - minV) / span;
+          const rx = padL + x * cellW;
+          const ry = padT + drawRow * cellH;
+          ctx.fillStyle = _meshColor(norm);
+          ctx.fillRect(rx, ry, cellW - 1, cellH - 1);
+          ctx.fillStyle = '#0d0f12';
+          ctx.font = 'bold 11px ui-monospace, monospace';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText((v >= 0 ? '+' : '') + v.toFixed(2), rx + cellW / 2, ry + cellH / 2);
+        }
+      }
+      ctx.fillStyle = '#9aa1ac';
+      ctx.font = '11px -apple-system, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(t('cfg_back'), padL + plotW / 2, 14);
+      ctx.fillText(t('cfg_front'), padL + plotW / 2, H - 10);
+      ctx.save();
+      ctx.translate(14, padT + plotH / 2);
+      ctx.rotate(-Math.PI / 2);
+      ctx.fillText(t('cfg_left'), 0, 0);
+      ctx.restore();
+      ctx.save();
+      ctx.translate(padL + plotW + 14, padT + plotH / 2);
+      ctx.rotate(Math.PI / 2);
+      ctx.fillText(t('cfg_right'), 0, 0);
+      ctx.restore();
+      // Colorbar
+      const cbX = W - 44, cbW = 12;
+      for (let i = 0; i < plotH; i++) {
+        ctx.fillStyle = _meshColor(1 - i / plotH);
+        ctx.fillRect(cbX, padT + i, cbW, 2);
+      }
+      ctx.fillStyle = '#d0d5dd';
+      ctx.font = '10px ui-monospace, monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText(_fmtSigned(maxV), cbX - 4, padT - 6);
+      ctx.fillText(_fmtSigned(minV), cbX - 4, padT + plotH + 12);
+    } else {
+      // 3D Isometric surface
+      const cx = W * 0.5, cy = H * 0.56;
+      const scaleX = 135 / Math.max(1, nx - 1);
+      const scaleY = 135 / Math.max(1, ny - 1);
+      const zScale = 70 / Math.max(0.05, range);
+      const midZ = (minV + maxV) / 2;
+      function proj(x, y, z) {
+        const gx = (x - (nx - 1) / 2) * scaleX;
+        const gy = ((ny - 1) / 2 - y) * scaleY;
+        const px = cx + (gx - gy) * 0.86;
+        const py = cy + (gx + gy) * 0.44 - (z - midZ) * zScale;
+        return [px, py];
+      }
+      // Draw back-to-front
+      for (let y = ny - 2; y >= 0; y--) {
+        for (let x = 0; x < nx - 1; x++) {
+          const z00 = rows[y][x], z10 = rows[y][x + 1];
+          const z11 = rows[y + 1][x + 1], z01 = rows[y + 1][x];
+          const avg = (z00 + z10 + z11 + z01) / 4;
+          const p00 = proj(x, y, z00);
+          const p10 = proj(x + 1, y, z10);
+          const p11 = proj(x + 1, y + 1, z11);
+          const p01 = proj(x, y + 1, z01);
+          ctx.beginPath();
+          ctx.moveTo(p00[0], p00[1]);
+          ctx.lineTo(p10[0], p10[1]);
+          ctx.lineTo(p11[0], p11[1]);
+          ctx.lineTo(p01[0], p01[1]);
+          ctx.closePath();
+          ctx.fillStyle = _meshColor((avg - minV) / span);
+          ctx.globalAlpha = 0.88;
+          ctx.fill();
+          ctx.globalAlpha = 1.0;
+          ctx.strokeStyle = 'rgba(15,17,21,0.75)';
+          ctx.lineWidth = 1;
+          ctx.stroke();
+        }
+      }
+      ctx.fillStyle = '#9aa1ac';
+      ctx.font = '11px -apple-system, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(t('cfg_front') + ' ↘   ·   ↙ ' + t('cfg_right'), W / 2, H - 10);
+    }
+
+    // Stats & tilt analysis
+    const leftAvg = rows.reduce(function(a, r) { return a + r[0]; }, 0) / ny;
+    const rightAvg = rows.reduce(function(a, r) { return a + r[nx - 1]; }, 0) / ny;
+    const frontAvg = rows[0].reduce(function(a, v) { return a + v; }, 0) / nx;
+    const backAvg = rows[ny - 1].reduce(function(a, v) { return a + v; }, 0) / nx;
+    const centerVal = rows[Math.floor(ny / 2)][Math.floor(nx / 2)];
+    const fl = rows[0][0] - centerVal;
+    const fr = rows[0][nx - 1] - centerVal;
+    const bl = rows[ny - 1][0] - centerVal;
+    const br = rows[ny - 1][nx - 1] - centerVal;
+
+    let qText = t('cfg_quality_great'), qColor = 'var(--accent)';
+    if (range > 0.35) { qText = t('cfg_quality_warn'); qColor = 'var(--danger)'; }
+    else if (range > 0.15) { qText = t('cfg_quality_ok'); qColor = 'var(--warn)'; }
+
+    const statsEl = document.getElementById('cfgMeshStats');
+    statsEl.innerHTML =
+      '<div class="stat" style="margin-bottom:6px;"><div class="stat-label">' + escapeHtml(t('cfg_range')) + '</div>' +
+      '<div class="stat-val" style="color:' + qColor + ';">' + range.toFixed(3) + ' mm</div>' +
+      '<div class="sub" style="color:' + qColor + ';">' + escapeHtml(qText) + '</div></div>' +
+      '<div class="stat" style="margin-bottom:6px;"><div>' + escapeHtml(t('cfg_min')) + ': <strong>' + _fmtSigned(minV) + ' mm</strong> · ' +
+      escapeHtml(t('cfg_max')) + ': <strong>' + _fmtSigned(maxV) + ' mm</strong></div>' +
+      '<div class="sub" style="margin-top:3px;">' + escapeHtml(t('cfg_tilt_x')) + ': ' + _fmtSigned(rightAvg - leftAvg) + ' mm<br>' +
+      escapeHtml(t('cfg_tilt_y')) + ': ' + _fmtSigned(backAvg - frontAvg) + ' mm</div></div>' +
+      '<div class="stat"><div class="stat-label">' + escapeHtml(t('cfg_corners')) + ' (' + nx + '×' + ny + ')</div>' +
+      '<div style="font-family:ui-monospace,monospace; font-size:11px; margin-top:4px; line-height:1.5;">' +
+      'BL ' + _fmtSigned(bl) + ' &nbsp;|&nbsp; BR ' + _fmtSigned(br) + '<br>' +
+      'FL ' + _fmtSigned(fl) + ' &nbsp;|&nbsp; FR ' + _fmtSigned(fr) + '</div></div>';
+  }
+  function renderCfgCalibrations() {
+    const grid = document.getElementById('cfgCalibGrid');
+    if (!grid || !_cfgParsed) return;
+    const s = _cfgParsed.sections;
+    const cards = [];
+    const probe = s.probe || s.bltouch || s.smart_effector || {};
+    const sz = s.stepper_z || {};
+    if (probe.z_offset !== undefined || sz.position_endstop !== undefined) {
+      const lines = [];
+      if (probe.z_offset !== undefined) lines.push('z_offset: <strong>' + escapeHtml(probe.z_offset) + ' mm</strong>');
+      if (probe.x_offset !== undefined || probe.y_offset !== undefined) {
+        lines.push('XY offset: ' + escapeHtml((probe.x_offset || '0') + ', ' + (probe.y_offset || '0')) + ' mm');
+      }
+      if (sz.position_endstop !== undefined) lines.push('endstop: ' + escapeHtml(sz.position_endstop) + ' mm');
+      cards.push({ title: t('cfg_sec_probe'), body: lines.join('<br>') });
+    }
+    const sh = s.input_shaper || {};
+    if (sh.shaper_freq_x || sh.shaper_freq_y) {
+      const lines = [];
+      if (sh.shaper_freq_x) lines.push('X: <strong>' + escapeHtml((sh.shaper_type_x || 'mzv').toUpperCase()) + ' @ ' + escapeHtml(sh.shaper_freq_x) + ' Hz</strong>');
+      if (sh.shaper_freq_y) lines.push('Y: <strong>' + escapeHtml((sh.shaper_type_y || 'mzv').toUpperCase()) + ' @ ' + escapeHtml(sh.shaper_freq_y) + ' Hz</strong>');
+      cards.push({ title: t('cfg_sec_shaper'), body: lines.join('<br>') });
+    }
+    const ext = s.extruder || {};
+    const bed = s.heater_bed || {};
+    if (ext.pid_kp || bed.pid_kp) {
+      const lines = [];
+      if (ext.pid_kp) lines.push('Nozzle: Kp ' + escapeHtml(ext.pid_kp) + ', Ki ' + escapeHtml(ext.pid_ki || '-') + ', Kd ' + escapeHtml(ext.pid_kd || '-'));
+      if (bed.pid_kp) lines.push('Bed: Kp ' + escapeHtml(bed.pid_kp) + ', Ki ' + escapeHtml(bed.pid_ki || '-') + ', Kd ' + escapeHtml(bed.pid_kd || '-'));
+      cards.push({ title: t('cfg_sec_pid'), body: lines.join('<br>') });
+    }
+    const pr = s.printer || {};
+    if (pr.kinematics || pr.max_velocity || pr.max_accel) {
+      const lines = [];
+      if (pr.kinematics) lines.push('Kinematics: <strong>' + escapeHtml(pr.kinematics) + '</strong>');
+      if (pr.max_velocity) lines.push('Max velocity: ' + escapeHtml(pr.max_velocity) + ' mm/s');
+      if (pr.max_accel) lines.push('Max accel: ' + escapeHtml(pr.max_accel) + ' mm/s²');
+      if (pr.square_corner_velocity) lines.push('SCV: ' + escapeHtml(pr.square_corner_velocity) + ' mm/s');
+      cards.push({ title: t('cfg_sec_limits'), body: lines.join('<br>') });
+    }
+    const sx = s.stepper_x || {}, sy = s.stepper_y || {};
+    if (ext.rotation_distance || ext.pressure_advance || sx.position_max) {
+      const lines = [];
+      if (sx.position_max && sy.position_max) {
+        lines.push('Volume: <strong>' + escapeHtml(sx.position_max + '×' + sy.position_max + (sz.position_max ? '×' + sz.position_max : '')) + ' mm</strong>');
+      }
+      if (ext.rotation_distance) lines.push('rotation_distance: ' + escapeHtml(ext.rotation_distance));
+      if (ext.nozzle_diameter) lines.push('Nozzle: ' + escapeHtml(ext.nozzle_diameter) + ' mm');
+      if (ext.pressure_advance) lines.push('PA: ' + escapeHtml(ext.pressure_advance));
+      if (ext.max_temp) lines.push('Max temp: ' + escapeHtml(ext.max_temp) + ' °C');
+      cards.push({ title: t('cfg_sec_extruder'), body: lines.join('<br>') });
+    }
+    grid.innerHTML = cards.map(function(c) {
+      return '<div class="stat"><div class="stat-label">' + escapeHtml(c.title) + '</div><div style="font-size:12px; margin-top:4px; line-height:1.5;">' + c.body + '</div></div>';
+    }).join('');
+  }
+  function loadPrinterCfgText(text, fileName, skipSave) {
+    const parsed = parseKlipperConfig(text);
+    if (!Object.keys(parsed.sections).length) {
+      showBanner('err', t('cfg_no_data'));
+      return;
+    }
+    _cfgParsed = parsed;
+    if (!skipSave) {
+      try { localStorage.setItem(_CFG_STORE_KEY, JSON.stringify({ name: fileName || 'printer.cfg', text: text })); } catch (e) {}
+    }
+    const fn = document.getElementById('cfgFileName');
+    if (fn) fn.textContent = fileName || 'printer.cfg';
+    const clr = document.getElementById('btnCfgClear');
+    if (clr) clr.style.display = '';
+    const sel = document.getElementById('cfgMeshSelect');
+    if (sel) {
+      sel.innerHTML = parsed.meshes.map(function(m, i) {
+        return '<option value="' + i + '">' + escapeHtml(m.name) + '</option>';
+      }).join('');
+    }
+    const res = document.getElementById('cfgResult');
+    if (res) res.style.display = 'block';
+    setMeshView(_cfgMeshView);
+    renderCfgCalibrations();
+  }
+
   window.addEventListener('DOMContentLoaded', function() {
     applyLanguage(_lang);
+    try {
+      const savedCfg = JSON.parse(localStorage.getItem(_CFG_STORE_KEY) || 'null');
+      if (savedCfg && savedCfg.text) loadPrinterCfgText(savedCfg.text, savedCfg.name, true);
+    } catch (e) {}
     send({action: 'init', detected_lang: _lang});
     setInterval(function() {
       send({action: 'poll_status'});
