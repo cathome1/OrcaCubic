@@ -2299,6 +2299,7 @@ _PAGE_HTML = """<!DOCTYPE html>
       if (raw.startsWith('#*#')) {
         isSaved = true;
         raw = raw.slice(3);
+        if (raw[0] === ' ') raw = raw.slice(1);
       }
       if (!isSaved) {
         const hashIdx = raw.indexOf('#');
@@ -2330,7 +2331,8 @@ _PAGE_HTML = """<!DOCTYPE html>
     }
     const meshes = [];
     Object.keys(sections).forEach(function(secName) {
-      if (secName.toLowerCase().startsWith('bed_mesh ')) {
+      const sl = secName.toLowerCase();
+      if (sl === 'bed_mesh' || sl.startsWith('bed_mesh ')) {
         const s = sections[secName];
         if (!s.points) return;
         const rows = [];
@@ -2340,7 +2342,7 @@ _PAGE_HTML = """<!DOCTYPE html>
         });
         if (rows.length >= 2 && rows[0].length >= 2) {
           meshes.push({
-            name: secName.slice(9).trim() || 'default',
+            name: sl === 'bed_mesh' ? 'bed_mesh' : (secName.slice(9).trim() || 'default'),
             rows: rows,
             min_x: parseFloat(s.min_x),
             max_x: parseFloat(s.max_x),
@@ -2529,6 +2531,11 @@ _PAGE_HTML = """<!DOCTYPE html>
       'BL ' + _fmtSigned(bl) + ' &nbsp;|&nbsp; BR ' + _fmtSigned(br) + '<br>' +
       'FL ' + _fmtSigned(fl) + ' &nbsp;|&nbsp; FR ' + _fmtSigned(fr) + '</div></div>';
   }
+  function _fmtNum(val, maxDec) {
+    const n = parseFloat(val);
+    if (isNaN(n)) return String(val);
+    return Number(n.toFixed(maxDec === undefined ? 3 : maxDec)).toString();
+  }
   function renderCfgCalibrations() {
     const grid = document.getElementById('cfgCalibGrid');
     if (!grid || !_cfgParsed) return;
@@ -2538,47 +2545,47 @@ _PAGE_HTML = """<!DOCTYPE html>
     const sz = s.stepper_z || {};
     if (probe.z_offset !== undefined || sz.position_endstop !== undefined) {
       const lines = [];
-      if (probe.z_offset !== undefined) lines.push('z_offset: <strong>' + escapeHtml(probe.z_offset) + ' mm</strong>');
+      if (probe.z_offset !== undefined) lines.push('z_offset: <strong>' + escapeHtml(_fmtNum(probe.z_offset, 3)) + ' mm</strong>');
       if (probe.x_offset !== undefined || probe.y_offset !== undefined) {
-        lines.push('XY offset: ' + escapeHtml((probe.x_offset || '0') + ', ' + (probe.y_offset || '0')) + ' mm');
+        lines.push('XY offset: ' + escapeHtml(_fmtNum(probe.x_offset || '0', 2) + ', ' + _fmtNum(probe.y_offset || '0', 2)) + ' mm');
       }
-      if (sz.position_endstop !== undefined) lines.push('endstop: ' + escapeHtml(sz.position_endstop) + ' mm');
+      if (sz.position_endstop !== undefined) lines.push('endstop: ' + escapeHtml(_fmtNum(sz.position_endstop, 3)) + ' mm');
       cards.push({ title: t('cfg_sec_probe'), body: lines.join('<br>') });
     }
     const sh = s.input_shaper || {};
     if (sh.shaper_freq_x || sh.shaper_freq_y) {
       const lines = [];
-      if (sh.shaper_freq_x) lines.push('X: <strong>' + escapeHtml((sh.shaper_type_x || 'mzv').toUpperCase()) + ' @ ' + escapeHtml(sh.shaper_freq_x) + ' Hz</strong>');
-      if (sh.shaper_freq_y) lines.push('Y: <strong>' + escapeHtml((sh.shaper_type_y || 'mzv').toUpperCase()) + ' @ ' + escapeHtml(sh.shaper_freq_y) + ' Hz</strong>');
+      if (sh.shaper_freq_x) lines.push('X: <strong>' + escapeHtml((sh.shaper_type_x || 'mzv').toUpperCase()) + ' @ ' + escapeHtml(_fmtNum(sh.shaper_freq_x, 1)) + ' Hz</strong>');
+      if (sh.shaper_freq_y) lines.push('Y: <strong>' + escapeHtml((sh.shaper_type_y || 'mzv').toUpperCase()) + ' @ ' + escapeHtml(_fmtNum(sh.shaper_freq_y, 1)) + ' Hz</strong>');
       cards.push({ title: t('cfg_sec_shaper'), body: lines.join('<br>') });
     }
     const ext = s.extruder || {};
     const bed = s.heater_bed || {};
     if (ext.pid_kp || bed.pid_kp) {
       const lines = [];
-      if (ext.pid_kp) lines.push('Nozzle: Kp ' + escapeHtml(ext.pid_kp) + ', Ki ' + escapeHtml(ext.pid_ki || '-') + ', Kd ' + escapeHtml(ext.pid_kd || '-'));
-      if (bed.pid_kp) lines.push('Bed: Kp ' + escapeHtml(bed.pid_kp) + ', Ki ' + escapeHtml(bed.pid_ki || '-') + ', Kd ' + escapeHtml(bed.pid_kd || '-'));
+      if (ext.pid_kp) lines.push('Nozzle: Kp ' + escapeHtml(_fmtNum(ext.pid_kp, 2)) + ', Ki ' + escapeHtml(_fmtNum(ext.pid_ki || '-', 2)) + ', Kd ' + escapeHtml(_fmtNum(ext.pid_kd || '-', 2)));
+      if (bed.pid_kp) lines.push('Bed: Kp ' + escapeHtml(_fmtNum(bed.pid_kp, 2)) + ', Ki ' + escapeHtml(_fmtNum(bed.pid_ki || '-', 2)) + ', Kd ' + escapeHtml(_fmtNum(bed.pid_kd || '-', 2)));
       cards.push({ title: t('cfg_sec_pid'), body: lines.join('<br>') });
     }
     const pr = s.printer || {};
     if (pr.kinematics || pr.max_velocity || pr.max_accel) {
       const lines = [];
       if (pr.kinematics) lines.push('Kinematics: <strong>' + escapeHtml(pr.kinematics) + '</strong>');
-      if (pr.max_velocity) lines.push('Max velocity: ' + escapeHtml(pr.max_velocity) + ' mm/s');
-      if (pr.max_accel) lines.push('Max accel: ' + escapeHtml(pr.max_accel) + ' mm/s²');
-      if (pr.square_corner_velocity) lines.push('SCV: ' + escapeHtml(pr.square_corner_velocity) + ' mm/s');
+      if (pr.max_velocity) lines.push('Max velocity: ' + escapeHtml(_fmtNum(pr.max_velocity, 0)) + ' mm/s');
+      if (pr.max_accel) lines.push('Max accel: ' + escapeHtml(_fmtNum(pr.max_accel, 0)) + ' mm/s²');
+      if (pr.square_corner_velocity) lines.push('SCV: ' + escapeHtml(_fmtNum(pr.square_corner_velocity, 1)) + ' mm/s');
       cards.push({ title: t('cfg_sec_limits'), body: lines.join('<br>') });
     }
     const sx = s.stepper_x || {}, sy = s.stepper_y || {};
     if (ext.rotation_distance || ext.pressure_advance || sx.position_max) {
       const lines = [];
       if (sx.position_max && sy.position_max) {
-        lines.push('Volume: <strong>' + escapeHtml(sx.position_max + '×' + sy.position_max + (sz.position_max ? '×' + sz.position_max : '')) + ' mm</strong>');
+        lines.push('Volume: <strong>' + escapeHtml(_fmtNum(sx.position_max, 0) + '×' + _fmtNum(sy.position_max, 0) + (sz.position_max ? '×' + _fmtNum(sz.position_max, 0) : '')) + ' mm</strong>');
       }
-      if (ext.rotation_distance) lines.push('rotation_distance: ' + escapeHtml(ext.rotation_distance));
-      if (ext.nozzle_diameter) lines.push('Nozzle: ' + escapeHtml(ext.nozzle_diameter) + ' mm');
-      if (ext.pressure_advance) lines.push('PA: ' + escapeHtml(ext.pressure_advance));
-      if (ext.max_temp) lines.push('Max temp: ' + escapeHtml(ext.max_temp) + ' °C');
+      if (ext.rotation_distance) lines.push('rotation_distance: ' + escapeHtml(_fmtNum(ext.rotation_distance, 3)));
+      if (ext.nozzle_diameter) lines.push('Nozzle: ' + escapeHtml(_fmtNum(ext.nozzle_diameter, 2)) + ' mm');
+      if (ext.pressure_advance) lines.push('PA: ' + escapeHtml(_fmtNum(ext.pressure_advance, 3)));
+      if (ext.max_temp) lines.push('Max temp: ' + escapeHtml(_fmtNum(ext.max_temp, 0)) + ' °C');
       cards.push({ title: t('cfg_sec_extruder'), body: lines.join('<br>') });
     }
     grid.innerHTML = cards.map(function(c) {
