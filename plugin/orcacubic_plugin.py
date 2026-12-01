@@ -2332,17 +2332,34 @@ _PAGE_HTML = """<!DOCTYPE html>
     const meshes = [];
     Object.keys(sections).forEach(function(secName) {
       const sl = secName.toLowerCase();
-      if (sl === 'bed_mesh' || sl.startsWith('bed_mesh ')) {
+      const isMeshSec = sl === 'bed_mesh' || sl.startsWith('bed_mesh ') || sl.startsWith('bed_mesh_') || sl.startsWith('besh_profile_');
+      if (isMeshSec) {
         const s = sections[secName];
         if (!s.points) return;
-        const rows = [];
+        let rows = [];
         s.points.split('\\n').forEach(function(line) {
           const vals = line.split(',').map(function(v) { return parseFloat(v.trim()); }).filter(function(n) { return !isNaN(n); });
           if (vals.length) rows.push(vals);
         });
+        // Anycubic KobraOS ([besh_profile_default]) stores all points in a single flat comma-separated line
+        if (rows.length === 1) {
+          const flat = rows[0];
+          const xc = parseInt(s.x_count, 10) || Math.round(Math.sqrt(flat.length));
+          const yc = parseInt(s.y_count, 10) || (xc > 0 ? Math.floor(flat.length / xc) : 0);
+          if (xc >= 2 && yc >= 2 && flat.length >= xc * yc) {
+            rows = [];
+            for (let r = 0; r < yc; r++) {
+              rows.push(flat.slice(r * xc, (r + 1) * xc));
+            }
+          }
+        }
         if (rows.length >= 2 && rows[0].length >= 2) {
+          let mName = 'default';
+          if (sl.startsWith('bed_mesh ')) mName = secName.slice(9).trim() || 'default';
+          else if (sl.startsWith('besh_profile_')) mName = secName.slice(13).trim() || 'default';
+          else if (sl.startsWith('bed_mesh_')) mName = secName.slice(9).trim() || 'default';
           meshes.push({
-            name: sl === 'bed_mesh' ? 'bed_mesh' : (secName.slice(9).trim() || 'default'),
+            name: mName,
             rows: rows,
             min_x: parseFloat(s.min_x),
             max_x: parseFloat(s.max_x),
@@ -2542,12 +2559,15 @@ _PAGE_HTML = """<!DOCTYPE html>
     const s = _cfgParsed.sections;
     const cards = [];
     const probe = s.probe || s.bltouch || s.smart_effector || {};
+    const mprobe = s.bed_mesh_probe || {};
     const sz = s.stepper_z || {};
-    if (probe.z_offset !== undefined || sz.position_endstop !== undefined) {
+    if (probe.z_offset !== undefined || sz.position_endstop !== undefined || mprobe.x_offset !== undefined) {
       const lines = [];
       if (probe.z_offset !== undefined) lines.push('z_offset: <strong>' + escapeHtml(_fmtNum(probe.z_offset, 3)) + ' mm</strong>');
-      if (probe.x_offset !== undefined || probe.y_offset !== undefined) {
-        lines.push('XY offset: ' + escapeHtml(_fmtNum(probe.x_offset || '0', 2) + ', ' + _fmtNum(probe.y_offset || '0', 2)) + ' mm');
+      const ox = mprobe.x_offset !== undefined ? mprobe.x_offset : probe.x_offset;
+      const oy = mprobe.y_offset !== undefined ? mprobe.y_offset : probe.y_offset;
+      if (ox !== undefined || oy !== undefined) {
+        lines.push('Probe XY: ' + escapeHtml(_fmtNum(ox || '0', 2) + ', ' + _fmtNum(oy || '0', 2)) + ' mm');
       }
       if (sz.position_endstop !== undefined) lines.push('endstop: ' + escapeHtml(_fmtNum(sz.position_endstop, 3)) + ' mm');
       cards.push({ title: t('cfg_sec_probe'), body: lines.join('<br>') });
@@ -2587,6 +2607,14 @@ _PAGE_HTML = """<!DOCTYPE html>
       if (ext.pressure_advance) lines.push('PA: ' + escapeHtml(_fmtNum(ext.pressure_advance, 3)));
       if (ext.max_temp) lines.push('Max temp: ' + escapeHtml(_fmtNum(ext.max_temp, 0)) + ' °C');
       cards.push({ title: t('cfg_sec_extruder'), body: lines.join('<br>') });
+    }
+    const tmcList = [];
+    [['X', 'tmc2209 stepper_x'], ['Y', 'tmc2209 stepper_y'], ['Z', 'tmc2209 stepper_z'], ['E', 'tmc2209 extruder']].forEach(function(pair) {
+      const sec = s[pair[1]];
+      if (sec && sec.run_current) tmcList.push(pair[0] + ': <strong>' + escapeHtml(_fmtNum(sec.run_current, 2)) + 'A</strong>');
+    });
+    if (tmcList.length) {
+      cards.push({ title: 'TMC2209 Currents', body: tmcList.join(' · ') });
     }
     grid.innerHTML = cards.map(function(c) {
       return '<div class="stat"><div class="stat-label">' + escapeHtml(c.title) + '</div><div style="font-size:12px; margin-top:4px; line-height:1.5;">' + c.body + '</div></div>';
