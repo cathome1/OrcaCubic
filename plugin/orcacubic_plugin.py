@@ -1131,16 +1131,39 @@ _PAGE_HTML = """<!DOCTYPE html>
             <div class="row">
               <button id="btnMesh2d" class="secondary" style="padding:4px 10px; font-size:12px;" onclick="setMeshView('2d')">2D</button>
               <button id="btnMesh3d" class="secondary" style="padding:4px 10px; font-size:12px;" onclick="setMeshView('3d')">3D</button>
+              <button id="btnMeshReset" class="secondary" style="padding:4px 8px; font-size:12px; display:none;" onclick="resetMeshCamera()" title="Reset 3D view">↺</button>
+              <button class="secondary" style="padding:4px 10px; font-size:12px;" onclick="openMeshModal()" data-i18n="cfg_expand">⛶ Развернуть</button>
             </div>
           </div>
           <div style="display:flex; flex-wrap:wrap; gap:12px; align-items:flex-start;">
-            <canvas id="cfgMeshCanvas" width="460" height="320" style="max-width:100%; border-radius:8px; border:1px solid var(--border); background:#121417;"></canvas>
+            <canvas id="cfgMeshCanvas" width="460" height="320" style="max-width:100%; border-radius:8px; border:1px solid var(--border); background:#121417; touch-action:none;"></canvas>
             <div id="cfgMeshStats" style="flex:1; min-width:210px; font-size:12px;"></div>
           </div>
         </div>
         <div id="cfgCalibGrid" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:8px;"></div>
       </div>
     </details>
+  </div>
+</div>
+
+<div id="cfgMeshModal" style="display:none; position:fixed; inset:0; z-index:9999; background:rgba(10,12,15,0.82); align-items:center; justify-content:center; padding:16px; box-sizing:border-box;">
+  <div id="cfgMeshModalWin" style="background:var(--card); border:1px solid var(--border); border-radius:10px; width:92vw; height:86vh; min-width:420px; min-height:340px; max-width:98vw; max-height:96vh; resize:both; overflow:hidden; display:flex; flex-direction:column; box-shadow:0 16px 48px rgba(0,0,0,0.6);">
+    <div class="row" style="justify-content:space-between; padding:10px 14px; border-bottom:1px solid var(--border); flex:0 0 auto;">
+      <div class="row">
+        <strong style="font-size:14px;" data-i18n="cfg_mesh_title">Карта стола (Bed Mesh)</strong>
+        <span id="cfgModalSub" class="sub" style="font-size:12px;"></span>
+      </div>
+      <div class="row">
+        <button id="btnModal2d" class="secondary" style="padding:4px 10px; font-size:12px;" onclick="setMeshView('2d')">2D</button>
+        <button id="btnModal3d" class="secondary" style="padding:4px 10px; font-size:12px;" onclick="setMeshView('3d')">3D</button>
+        <button id="btnModalReset" class="secondary" style="padding:4px 8px; font-size:12px;" onclick="resetMeshCamera()" title="Reset 3D view">↺</button>
+        <button class="secondary" style="padding:4px 10px; font-size:12px;" onclick="closeMeshModal()">✕</button>
+      </div>
+    </div>
+    <div id="cfgModalCanvasWrap" style="flex:1 1 auto; position:relative; min-height:0; padding:10px; box-sizing:border-box; background:#121417;">
+      <canvas id="cfgMeshModalCanvas" style="width:100%; height:100%; display:block; touch-action:none;"></canvas>
+    </div>
+    <div id="cfgModalHint" class="sub" style="padding:6px 14px; border-top:1px solid var(--border); font-size:11px; flex:0 0 auto;" data-i18n="cfg_3d_hint">3D: перетащите мышкой для вращения · колёсико — масштаб · двойной клик — сброс · потяните за правый нижний угол для изменения размера окна.</div>
   </div>
 </div>
 
@@ -1276,7 +1299,9 @@ _PAGE_HTML = """<!DOCTYPE html>
       cfg_sec_shaper: 'Input Shaper',
       cfg_sec_pid: 'PID Tuning',
       cfg_sec_limits: 'Kinematics & Limits',
-      cfg_sec_extruder: 'Extruder & Build Volume'
+      cfg_sec_extruder: 'Extruder & Build Volume',
+      cfg_expand: '⛶ Expand',
+      cfg_3d_hint: '3D: drag to rotate · scroll to zoom · double-click to reset · drag bottom-right corner to resize window.'
     },
     ru: {
       checking_status: 'Проверка состояния...',
@@ -1408,7 +1433,9 @@ _PAGE_HTML = """<!DOCTYPE html>
       cfg_sec_shaper: 'Input Shaper',
       cfg_sec_pid: 'PID-калибровка',
       cfg_sec_limits: 'Кинематика и лимиты',
-      cfg_sec_extruder: 'Экструдер и область печати'
+      cfg_sec_extruder: 'Экструдер и область печати',
+      cfg_expand: '⛶ Развернуть',
+      cfg_3d_hint: '3D: перетащите мышкой для вращения · колёсико — масштаб · двойной клик — сброс · потяните за правый нижний угол для изменения размера окна.'
     }
   };
   let _lang = (navigator.language || '').toLowerCase().startsWith('ru') ? 'ru' : 'en';
@@ -2245,19 +2272,103 @@ _PAGE_HTML = """<!DOCTYPE html>
   // --- Klipper printer.cfg Analyzer (Bed Mesh 2D/3D + Calibrations) ---
   let _cfgParsed = null;
   let _cfgMeshView = '2d';
+  let _meshYaw = -0.68;
+  let _meshPitch = 0.52;
+  let _meshZoom = 1.0;
+  let _meshModalOpen = false;
+  let _meshResizeObs = null;
   const _CFG_STORE_KEY = 'orcacubic_printer_cfg_v1';
 
   function toggleCfgPaste() {
     const box = document.getElementById('cfgPasteBox');
     if (box) box.style.display = box.style.display === 'none' ? 'block' : 'none';
   }
+  function resetMeshCamera() {
+    _meshYaw = -0.68;
+    _meshPitch = 0.52;
+    _meshZoom = 1.0;
+    renderCfgMesh();
+  }
   function setMeshView(mode) {
     _cfgMeshView = mode === '3d' ? '3d' : '2d';
-    const b2 = document.getElementById('btnMesh2d');
-    const b3 = document.getElementById('btnMesh3d');
-    if (b2) b2.style.borderColor = _cfgMeshView === '2d' ? 'var(--accent)' : '';
-    if (b3) b3.style.borderColor = _cfgMeshView === '3d' ? 'var(--accent)' : '';
+    ['btnMesh2d', 'btnModal2d'].forEach(function(id) {
+      const el = document.getElementById(id);
+      if (el) el.style.borderColor = _cfgMeshView === '2d' ? 'var(--accent)' : '';
+    });
+    ['btnMesh3d', 'btnModal3d'].forEach(function(id) {
+      const el = document.getElementById(id);
+      if (el) el.style.borderColor = _cfgMeshView === '3d' ? 'var(--accent)' : '';
+    });
+    const rst = document.getElementById('btnMeshReset');
+    if (rst) rst.style.display = _cfgMeshView === '3d' ? '' : 'none';
+    const mrst = document.getElementById('btnModalReset');
+    if (mrst) mrst.style.display = _cfgMeshView === '3d' ? '' : 'none';
+    ['cfgMeshCanvas', 'cfgMeshModalCanvas'].forEach(function(id) {
+      const c = document.getElementById(id);
+      if (c) c.style.cursor = _cfgMeshView === '3d' ? 'grab' : 'default';
+    });
     renderCfgMesh();
+  }
+  function openMeshModal() {
+    const m = document.getElementById('cfgMeshModal');
+    if (!m || !_cfgParsed || !_cfgParsed.meshes.length) return;
+    _meshModalOpen = true;
+    m.style.display = 'flex';
+    const wrap = document.getElementById('cfgModalCanvasWrap');
+    if (wrap && typeof ResizeObserver !== 'undefined' && !_meshResizeObs) {
+      _meshResizeObs = new ResizeObserver(function() {
+        if (_meshModalOpen) renderCfgMesh();
+      });
+      _meshResizeObs.observe(wrap);
+    }
+    setMeshView(_cfgMeshView);
+  }
+  function closeMeshModal() {
+    _meshModalOpen = false;
+    const m = document.getElementById('cfgMeshModal');
+    if (m) m.style.display = 'none';
+  }
+  function _bindMeshInteraction(canvas) {
+    if (!canvas || canvas._meshBound) return;
+    canvas._meshBound = true;
+    let dragging = false;
+    let lastX = 0, lastY = 0;
+    canvas.addEventListener('pointerdown', function(ev) {
+      if (_cfgMeshView !== '3d') return;
+      dragging = true;
+      lastX = ev.clientX;
+      lastY = ev.clientY;
+      canvas.style.cursor = 'grabbing';
+      try { canvas.setPointerCapture(ev.pointerId); } catch (e) {}
+    });
+    canvas.addEventListener('pointermove', function(ev) {
+      if (!dragging || _cfgMeshView !== '3d') return;
+      const dx = ev.clientX - lastX;
+      const dy = ev.clientY - lastY;
+      lastX = ev.clientX;
+      lastY = ev.clientY;
+      _meshYaw += dx * 0.01;
+      _meshPitch = Math.max(-1.35, Math.min(1.45, _meshPitch + dy * 0.01));
+      renderCfgMesh();
+    });
+    function endDrag(ev) {
+      if (!dragging) return;
+      dragging = false;
+      canvas.style.cursor = _cfgMeshView === '3d' ? 'grab' : 'default';
+      try { canvas.releasePointerCapture(ev.pointerId); } catch (e) {}
+    }
+    canvas.addEventListener('pointerup', endDrag);
+    canvas.addEventListener('pointercancel', endDrag);
+    canvas.addEventListener('wheel', function(ev) {
+      if (_cfgMeshView !== '3d') return;
+      ev.preventDefault();
+      const factor = ev.deltaY < 0 ? 1.1 : 0.91;
+      _meshZoom = Math.max(0.5, Math.min(2.8, _meshZoom * factor));
+      renderCfgMesh();
+    }, { passive: false });
+    canvas.addEventListener('dblclick', function() {
+      if (_cfgMeshView === '3d') resetMeshCamera();
+    });
   }
   function handleCfgFile(input) {
     const file = input && input.files && input.files[0];
@@ -2394,6 +2505,174 @@ _PAGE_HTML = """<!DOCTYPE html>
   function _fmtSigned(v) {
     return (v >= 0 ? '+' : '') + v.toFixed(3);
   }
+  function _drawMeshToCanvas(canvas, mesh, minV, maxV, range, cssW, cssH) {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const W = Math.max(240, Math.round(cssW));
+    const H = Math.max(200, Math.round(cssH));
+    if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) {
+      canvas.width = Math.round(W * dpr);
+      canvas.height = Math.round(H * dpr);
+    }
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = '#121417';
+    ctx.fillRect(0, 0, W, H);
+
+    const rows = mesh.rows;
+    const ny = rows.length;
+    const nx = rows[0].length;
+    const span = range > 1e-6 ? range : 1;
+
+    if (_cfgMeshView === '2d') {
+      const padL = 42, padT = 28, padR = 78, padB = 32;
+      const plotW = W - padL - padR;
+      const plotH = H - padT - padB;
+      const cellW = plotW / nx;
+      const cellH = plotH / ny;
+      const fontSize = Math.max(10, Math.min(16, Math.round(Math.min(cellW, cellH) * 0.24)));
+      for (let y = 0; y < ny; y++) {
+        const drawRow = ny - 1 - y; // y=0 is Front (bottom), y=ny-1 is Back (top)
+        for (let x = 0; x < nx; x++) {
+          const v = rows[y][x];
+          const norm = (v - minV) / span;
+          const rx = padL + x * cellW;
+          const ry = padT + drawRow * cellH;
+          ctx.fillStyle = _meshColor(norm);
+          ctx.fillRect(rx, ry, cellW - 1, cellH - 1);
+          ctx.fillStyle = '#0d0f12';
+          ctx.font = 'bold ' + fontSize + 'px ui-monospace, monospace';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText((v >= 0 ? '+' : '') + v.toFixed(3), rx + cellW / 2, ry + cellH / 2);
+        }
+      }
+      ctx.fillStyle = '#9aa1ac';
+      ctx.font = '12px -apple-system, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(t('cfg_back'), padL + plotW / 2, 15);
+      ctx.fillText(t('cfg_front'), padL + plotW / 2, H - 10);
+      ctx.save();
+      ctx.translate(15, padT + plotH / 2);
+      ctx.rotate(-Math.PI / 2);
+      ctx.fillText(t('cfg_left'), 0, 0);
+      ctx.restore();
+      ctx.save();
+      ctx.translate(padL + plotW + 16, padT + plotH / 2);
+      ctx.rotate(Math.PI / 2);
+      ctx.fillText(t('cfg_right'), 0, 0);
+      ctx.restore();
+      // Colorbar
+      const cbX = W - 48, cbW = 14;
+      for (let i = 0; i < plotH; i++) {
+        ctx.fillStyle = _meshColor(1 - i / plotH);
+        ctx.fillRect(cbX, padT + i, cbW, 2);
+      }
+      ctx.fillStyle = '#d0d5dd';
+      ctx.font = '11px ui-monospace, monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText(_fmtSigned(maxV), cbX - 6, padT - 7);
+      ctx.fillText(_fmtSigned(minV), cbX - 6, padT + plotH + 14);
+    } else {
+      // Interactive rotatable 3D surface with painter's algorithm depth sorting
+      const cx = (W - 46) * 0.5;
+      const cy = H * 0.54;
+      const baseSize = Math.min(W - 110, H - 70) * 0.58 * _meshZoom;
+      const cosY = Math.cos(_meshYaw), sinY = Math.sin(_meshYaw);
+      const cosP = Math.cos(_meshPitch), sinP = Math.sin(_meshPitch);
+      const midZ = (minV + maxV) / 2;
+      const zAmp = baseSize * 0.38 / Math.max(0.05, range);
+
+      function proj3d(nxCoord, nyCoord, zVal) {
+        // nxCoord, nyCoord in [-0.5 .. +0.5], where ny=-0.5 is Front, ny=+0.5 is Back
+        const x0 = nxCoord * baseSize;
+        const y0 = nyCoord * baseSize;
+        const z0 = (zVal - midZ) * zAmp;
+        // Rotate around Z (yaw)
+        const xr = x0 * cosY - y0 * sinY;
+        const yr = x0 * sinY + y0 * cosY;
+        // Rotate around X (pitch)
+        const y2 = yr * cosP - z0 * sinP;
+        const z2 = yr * sinP + z0 * cosP;
+        return { x: cx + xr, y: cy - z2, depth: y2 };
+      }
+
+      // Draw reference base plane outline at minV
+      const b00 = proj3d(-0.5, -0.5, minV);
+      const b10 = proj3d(0.5, -0.5, minV);
+      const b11 = proj3d(0.5, 0.5, minV);
+      const b01 = proj3d(-0.5, 0.5, minV);
+      ctx.beginPath();
+      ctx.moveTo(b00.x, b00.y); ctx.lineTo(b10.x, b10.y);
+      ctx.lineTo(b11.x, b11.y); ctx.lineTo(b01.x, b01.y);
+      ctx.closePath();
+      ctx.strokeStyle = 'rgba(154,161,172,0.3)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      // Build quads and depth-sort (back-to-front)
+      const quads = [];
+      for (let y = 0; y < ny - 1; y++) {
+        for (let x = 0; x < nx - 1; x++) {
+          const u0 = x / (nx - 1) - 0.5, u1 = (x + 1) / (nx - 1) - 0.5;
+          const v0 = y / (ny - 1) - 0.5, v1 = (y + 1) / (ny - 1) - 0.5;
+          const z00 = rows[y][x], z10 = rows[y][x + 1];
+          const z11 = rows[y + 1][x + 1], z01 = rows[y + 1][x];
+          const p00 = proj3d(u0, v0, z00);
+          const p10 = proj3d(u1, v0, z10);
+          const p11 = proj3d(u1, v1, z11);
+          const p01 = proj3d(u0, v1, z01);
+          quads.push({
+            pts: [p00, p10, p11, p01],
+            avgZ: (z00 + z10 + z11 + z01) / 4,
+            depth: (p00.depth + p10.depth + p11.depth + p01.depth) / 4
+          });
+        }
+      }
+      quads.sort(function(a, b) { return b.depth - a.depth; });
+      for (let i = 0; i < quads.length; i++) {
+        const q = quads[i];
+        ctx.beginPath();
+        ctx.moveTo(q.pts[0].x, q.pts[0].y);
+        ctx.lineTo(q.pts[1].x, q.pts[1].y);
+        ctx.lineTo(q.pts[2].x, q.pts[2].y);
+        ctx.lineTo(q.pts[3].x, q.pts[3].y);
+        ctx.closePath();
+        ctx.fillStyle = _meshColor((q.avgZ - minV) / span);
+        ctx.globalAlpha = 0.9;
+        ctx.fill();
+        ctx.globalAlpha = 1.0;
+        ctx.strokeStyle = 'rgba(12,14,18,0.75)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      }
+
+      // Draw rotated side labels (Front / Back / Left / Right)
+      const labels = [
+        { txt: t('cfg_front'), p: proj3d(0, -0.62, minV) },
+        { txt: t('cfg_back'), p: proj3d(0, 0.62, minV) },
+        { txt: t('cfg_left'), p: proj3d(-0.62, 0, minV) },
+        { txt: t('cfg_right'), p: proj3d(0.62, 0, minV) }
+      ];
+      ctx.fillStyle = '#c2c8d2';
+      ctx.font = 'bold 11px -apple-system, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      labels.forEach(function(lb) { ctx.fillText(lb.txt, lb.p.x, lb.p.y); });
+
+      // Colorbar on right
+      const cbX = W - 46, cbT = 26, cbH = H - 56, cbW = 12;
+      for (let i = 0; i < cbH; i++) {
+        ctx.fillStyle = _meshColor(1 - i / cbH);
+        ctx.fillRect(cbX, cbT + i, cbW, 2);
+      }
+      ctx.fillStyle = '#d0d5dd';
+      ctx.font = '10px ui-monospace, monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText(_fmtSigned(maxV), cbX - 6, cbT - 8);
+      ctx.fillText(_fmtSigned(minV), cbX - 6, cbT + cbH + 12);
+    }
+  }
   function renderCfgMesh() {
     const secEl = document.getElementById('cfgMeshSection');
     if (!_cfgParsed || !_cfgParsed.meshes.length) {
@@ -2407,116 +2686,31 @@ _PAGE_HTML = """<!DOCTYPE html>
     const rows = mesh.rows;
     const ny = rows.length;
     const nx = rows[0].length;
-    let minV = Infinity, maxV = -Infinity, sumV = 0, cnt = 0;
+    let minV = Infinity, maxV = -Infinity;
     for (let y = 0; y < ny; y++) {
       for (let x = 0; x < nx; x++) {
         const v = rows[y][x];
         if (v < minV) minV = v;
         if (v > maxV) maxV = v;
-        sumV += v; cnt += 1;
       }
     }
     const range = maxV - minV;
-    const span = range > 1e-6 ? range : 1;
 
-    const canvas = document.getElementById('cfgMeshCanvas');
-    const ctx = canvas.getContext('2d');
-    const W = canvas.width, H = canvas.height;
-    ctx.clearRect(0, 0, W, H);
-    ctx.fillStyle = '#121417';
-    ctx.fillRect(0, 0, W, H);
-
-    if (_cfgMeshView === '2d') {
-      const padL = 38, padT = 26, padR = 72, padB = 30;
-      const plotW = W - padL - padR;
-      const plotH = H - padT - padB;
-      const cellW = plotW / nx;
-      const cellH = plotH / ny;
-      for (let y = 0; y < ny; y++) {
-        const drawRow = ny - 1 - y; // y=0 is Front (bottom), y=ny-1 is Back (top)
-        for (let x = 0; x < nx; x++) {
-          const v = rows[y][x];
-          const norm = (v - minV) / span;
-          const rx = padL + x * cellW;
-          const ry = padT + drawRow * cellH;
-          ctx.fillStyle = _meshColor(norm);
-          ctx.fillRect(rx, ry, cellW - 1, cellH - 1);
-          ctx.fillStyle = '#0d0f12';
-          ctx.font = 'bold 11px ui-monospace, monospace';
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText((v >= 0 ? '+' : '') + v.toFixed(2), rx + cellW / 2, ry + cellH / 2);
-        }
+    const inlineCanvas = document.getElementById('cfgMeshCanvas');
+    if (inlineCanvas) {
+      _bindMeshInteraction(inlineCanvas);
+      _drawMeshToCanvas(inlineCanvas, mesh, minV, maxV, range, 460, 320);
+    }
+    if (_meshModalOpen) {
+      const modalCanvas = document.getElementById('cfgMeshModalCanvas');
+      const wrap = document.getElementById('cfgModalCanvasWrap');
+      const sub = document.getElementById('cfgModalSub');
+      if (sub) sub.textContent = mesh.name + ' (' + nx + '×' + ny + ' · ' + range.toFixed(3) + ' mm)';
+      if (modalCanvas && wrap) {
+        _bindMeshInteraction(modalCanvas);
+        const rect = wrap.getBoundingClientRect();
+        _drawMeshToCanvas(modalCanvas, mesh, minV, maxV, range, Math.max(300, rect.width - 20), Math.max(240, rect.height - 20));
       }
-      ctx.fillStyle = '#9aa1ac';
-      ctx.font = '11px -apple-system, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText(t('cfg_back'), padL + plotW / 2, 14);
-      ctx.fillText(t('cfg_front'), padL + plotW / 2, H - 10);
-      ctx.save();
-      ctx.translate(14, padT + plotH / 2);
-      ctx.rotate(-Math.PI / 2);
-      ctx.fillText(t('cfg_left'), 0, 0);
-      ctx.restore();
-      ctx.save();
-      ctx.translate(padL + plotW + 14, padT + plotH / 2);
-      ctx.rotate(Math.PI / 2);
-      ctx.fillText(t('cfg_right'), 0, 0);
-      ctx.restore();
-      // Colorbar
-      const cbX = W - 44, cbW = 12;
-      for (let i = 0; i < plotH; i++) {
-        ctx.fillStyle = _meshColor(1 - i / plotH);
-        ctx.fillRect(cbX, padT + i, cbW, 2);
-      }
-      ctx.fillStyle = '#d0d5dd';
-      ctx.font = '10px ui-monospace, monospace';
-      ctx.textAlign = 'left';
-      ctx.fillText(_fmtSigned(maxV), cbX - 4, padT - 6);
-      ctx.fillText(_fmtSigned(minV), cbX - 4, padT + plotH + 12);
-    } else {
-      // 3D Isometric surface
-      const cx = W * 0.5, cy = H * 0.56;
-      const scaleX = 135 / Math.max(1, nx - 1);
-      const scaleY = 135 / Math.max(1, ny - 1);
-      const zScale = 70 / Math.max(0.05, range);
-      const midZ = (minV + maxV) / 2;
-      function proj(x, y, z) {
-        const gx = (x - (nx - 1) / 2) * scaleX;
-        const gy = ((ny - 1) / 2 - y) * scaleY;
-        const px = cx + (gx - gy) * 0.86;
-        const py = cy + (gx + gy) * 0.44 - (z - midZ) * zScale;
-        return [px, py];
-      }
-      // Draw back-to-front
-      for (let y = ny - 2; y >= 0; y--) {
-        for (let x = 0; x < nx - 1; x++) {
-          const z00 = rows[y][x], z10 = rows[y][x + 1];
-          const z11 = rows[y + 1][x + 1], z01 = rows[y + 1][x];
-          const avg = (z00 + z10 + z11 + z01) / 4;
-          const p00 = proj(x, y, z00);
-          const p10 = proj(x + 1, y, z10);
-          const p11 = proj(x + 1, y + 1, z11);
-          const p01 = proj(x, y + 1, z01);
-          ctx.beginPath();
-          ctx.moveTo(p00[0], p00[1]);
-          ctx.lineTo(p10[0], p10[1]);
-          ctx.lineTo(p11[0], p11[1]);
-          ctx.lineTo(p01[0], p01[1]);
-          ctx.closePath();
-          ctx.fillStyle = _meshColor((avg - minV) / span);
-          ctx.globalAlpha = 0.88;
-          ctx.fill();
-          ctx.globalAlpha = 1.0;
-          ctx.strokeStyle = 'rgba(15,17,21,0.75)';
-          ctx.lineWidth = 1;
-          ctx.stroke();
-        }
-      }
-      ctx.fillStyle = '#9aa1ac';
-      ctx.font = '11px -apple-system, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText(t('cfg_front') + ' ↘   ·   ↙ ' + t('cfg_right'), W / 2, H - 10);
     }
 
     // Stats & tilt analysis
@@ -2663,6 +2857,9 @@ _PAGE_HTML = """<!DOCTYPE html>
     });
     window.addEventListener('focus', function() {
       send({action: 'poll_status'});
+    });
+    window.addEventListener('keydown', function(ev) {
+      if (ev.key === 'Escape' && _meshModalOpen) closeMeshModal();
     });
   });
 </script>
