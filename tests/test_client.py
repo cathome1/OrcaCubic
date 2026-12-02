@@ -421,12 +421,46 @@ class TestOrcaPluginRegistration(unittest.TestCase):
             self.assertEqual(page.posted[-1]["type"], "state")
             self.assertIn("has_login_helper", page.posted[-1])
 
-            # Verify embedded JS has zero syntax errors when jsc or node is available
+            # Verify loopback Secure Context server serves _PAGE_HTML only on exact host+capability path
+            import http.client
             import re
             import shutil
             import subprocess
+            import urllib.parse
 
-            m = re.search(r"<script>(.*?)</script>", html_ui, re.S)
+            url_m = re.search(r"http://127\.0\.0\.1:(\d+)(/[^\"]+)", html_ui)
+            self.assertIsNotNone(url_m, "get_ui() should redirect to 127.0.0.1 Secure Context")
+            lb_port = int(url_m.group(1))
+            lb_path = url_m.group(2)
+            try:
+                conn = http.client.HTTPConnection("127.0.0.1", lb_port, timeout=3)
+                conn.request("GET", lb_path, headers={"Host": f"127.0.0.1:{lb_port}"})
+                resp = conn.getresponse()
+                body = resp.read().decode("utf-8")
+                self.assertEqual(resp.status, 200)
+                self.assertEqual(resp.getheader("Referrer-Policy"), "no-referrer")
+                self.assertIn("no-store", resp.getheader("Cache-Control") or "")
+                self.assertIn("OrcaCubic", body)
+                conn.close()
+
+                # Wrong path -> 404
+                conn2 = http.client.HTTPConnection("127.0.0.1", lb_port, timeout=3)
+                conn2.request("GET", "/wrong", headers={"Host": f"127.0.0.1:{lb_port}"})
+                self.assertEqual(conn2.getresponse().status, 404)
+                conn2.close()
+
+                # Unexpected Host -> 404
+                conn3 = http.client.HTTPConnection("127.0.0.1", lb_port, timeout=3)
+                conn3.request("GET", lb_path, headers={"Host": "evil.example"})
+                self.assertEqual(conn3.getresponse().status, 404)
+                conn3.close()
+            finally:
+                if mod._UI_LOOPBACK_SERVER is not None:
+                    mod._UI_LOOPBACK_SERVER.shutdown()
+                    mod._UI_LOOPBACK_SERVER.server_close()
+
+            # Verify embedded JS in _PAGE_HTML has zero syntax errors when jsc or node is available
+            m = re.search(r"<script>(.*?)</script>", mod._PAGE_HTML, re.S)
             self.assertIsNotNone(m)
             js_code = m.group(1)
             jsc = "/System/Library/Frameworks/JavaScriptCore.framework/Versions/A/Helpers/jsc"

@@ -7,7 +7,7 @@
 # name = "OrcaCubic (Anycubic Cloud)"
 # description = "Remote printing, live dashboard, WebRTC camera & timelapses for Anycubic Cloud FDM printers"
 # author = "cathome1"
-# version = "0.5.1"
+# version = "0.5.2"
 # ///
 
 """OrcaSlicer 2.5+ plugin for Anycubic Cloud (all Anycubic Cloud FDM printers)."""
@@ -16,8 +16,10 @@ from __future__ import annotations
 
 import base64
 import datetime
+import http.server
 import json
 import os
+import secrets
 import sys
 import tempfile
 import threading
@@ -1762,7 +1764,7 @@ _PAGE_HTML = """<!DOCTYPE html>
     if (_agoraSdkPromise) return _agoraSdkPromise;
     _agoraSdkPromise = new Promise(function(resolve, reject) {
       const s = document.createElement('script');
-      s.src = 'https://download.agora.io/sdk/release/AgoraRTC_N-4.24.10.js';
+      s.src = 'https://cdn.jsdelivr.net/npm/agora-rtc-sdk-ng@4.24.10/AgoraRTC_N-production.js';
       s.integrity = 'sha384-Fryxcc/iPzIxW4hBocNoKhgrAirY/sADbjunHrckZ2n33q76zjpXZz6tv0qy9Jsc';
       s.crossOrigin = 'anonymous';
       s.async = true;
@@ -1772,7 +1774,7 @@ _PAGE_HTML = """<!DOCTYPE html>
       };
       s.onerror = function() {
         _agoraSdkPromise = null;
-        reject(new Error('Failed to load Agora Web SDK from download.agora.io'));
+        reject(new Error('Failed to load Agora Web SDK from cdn.jsdelivr.net'));
       };
       document.head.appendChild(s);
     });
@@ -1786,8 +1788,11 @@ _PAGE_HTML = """<!DOCTYPE html>
       try { AgoraRTC.setLogLevel(3); } catch (e) {}
       const client = AgoraRTC.createClient({ mode: 'live', codec: 'h264' });
       _agoraClient = client;
-      await client.setClientRole('audience');
+      await client.setClientRole('host');
       if (cfg.encryption_mode && cfg.encryption_key) {
+        if (!window.crypto || !window.crypto.subtle) {
+          throw new Error('Web Crypto (crypto.subtle) is unavailable in this insecure page context');
+        }
         if (cfg.encryption_kdf_salt) {
           const bin = atob(cfg.encryption_kdf_salt);
           const saltBytes = new Uint8Array(bin.length);
@@ -2868,6 +2873,67 @@ _PAGE_HTML = """<!DOCTYPE html>
 """
 
 
+_UI_LOOPBACK_LOCK = threading.Lock()
+_UI_LOOPBACK_SERVER: Optional[http.server.ThreadingHTTPServer] = None
+_UI_LOOPBACK_URL: Optional[str] = None
+
+
+def _ensure_loopback_ui_url() -> Optional[str]:
+    """Serve _PAGE_HTML over 127.0.0.1 at an unpredictable path so WebView gets a Secure Context.
+
+    OrcaSlicer loads plugin pages as ``about:blank``, where ``window.crypto.subtle`` is
+    unavailable (required by Agora Web SDK for AES-256-GCM2 encrypted camera streams).
+    A strictly locked-down loopback origin (``http://127.0.0.1:<port>/<cap>``) is a
+    W3C Secure Context while preserving the ``window.orca`` bridge.
+    """
+    global _UI_LOOPBACK_SERVER, _UI_LOOPBACK_URL
+    with _UI_LOOPBACK_LOCK:
+        if _UI_LOOPBACK_URL is not None and _UI_LOOPBACK_SERVER is not None:
+            return _UI_LOOPBACK_URL
+
+        cap_path = "/" + secrets.token_urlsafe(24)
+        page_bytes = _PAGE_HTML.encode("utf-8")
+        expected_host = [""]
+
+        class _LoopbackUIHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+                return
+
+            def do_GET(self) -> None:  # noqa: N802
+                req_host = (self.headers.get("Host") or "").strip()
+                if req_host != expected_host[0] or self.path != cap_path:
+                    self.send_response(404)
+                    self.send_header("Content-Type", "text/plain; charset=utf-8")
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Referrer-Policy", "no-referrer")
+                    self.send_header("Content-Length", "9")
+                    self.end_headers()
+                    self.wfile.write(b"Not Found")
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+                self.send_header("Pragma", "no-cache")
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Content-Length", str(len(page_bytes)))
+                self.end_headers()
+                self.wfile.write(page_bytes)
+
+        try:
+            srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _LoopbackUIHandler)
+            srv.daemon_threads = True
+            port = int(srv.server_address[1])
+            expected_host[0] = f"127.0.0.1:{port}"
+            t = threading.Thread(target=srv.serve_forever, name="orcacubic-ui-loopback", daemon=True)
+            t.start()
+            _UI_LOOPBACK_SERVER = srv
+            _UI_LOOPBACK_URL = f"http://127.0.0.1:{port}{cap_path}"
+            return _UI_LOOPBACK_URL
+        except Exception:
+            return None
+
+
 def _decode_validated_video(data_b64: str, ext: str) -> bytes:
     """Decode base64-encoded timelapse video and verify MP4/WebM container magic bytes."""
     raw = base64.b64decode(data_b64, validate=True)
@@ -2949,6 +3015,16 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
         return "OrcaCubic"
 
     def get_ui(self) -> str:
+        url = _ensure_loopback_ui_url()
+        if url:
+            return (
+                "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
+                "<title>OrcaCubic</title>"
+                "<meta name=\"referrer\" content=\"no-referrer\"></head>"
+                "<body style=\"background:#181a1e;color:#9aa1ac;font-family:sans-serif;padding:20px;\">"
+                f"<script>window.location.replace({json.dumps(url)});</script>"
+                "</body></html>"
+            )
         return _PAGE_HTML
 
     def get_icon(self) -> str:
