@@ -8,7 +8,9 @@ from pathlib import Path
 from typing import Any
 
 _RE_FILAMENT_TYPE = re.compile(r"^;\s*filament_type\s*=\s*(.+)$", re.MULTILINE)
-_RE_FILAMENT_MM = re.compile(r"^;\s*filament used \[mm\]\s*=\s*([0-9.]+)", re.MULTILINE)
+_RE_FILAMENT_COLOUR = re.compile(r"^;\s*filament_colour\s*=\s*(.+)$", re.MULTILINE)
+_RE_FILAMENT_MM = re.compile(r"^;\s*filament used \[mm\]\s*=\s*(.+)$", re.MULTILINE)
+_RE_TOOL_CMD = re.compile(r"^[ \t]*T(\d+)(?:[ \t]*$|(?=[ \t;]))", re.MULTILINE)
 _RE_PRINT_TIME = re.compile(
     r"^;\s*estimated printing time \(normal mode\)\s*=\s*(.+)$", re.MULTILINE
 )
@@ -17,6 +19,77 @@ _RE_TOTAL_LAYERS = re.compile(
 )
 _RE_MAX_Z = re.compile(r"^;\s*max_z_height:\s*([0-9.]+)", re.MULTILINE)
 _RE_BED_TEMP = re.compile(r"^;\s*first_layer_bed_temperature\s*=\s*([0-9.]+)", re.MULTILINE)
+
+_DEFAULT_RGB = [0, 174, 66]
+
+
+def _split_slicer_list(raw: str) -> list[str]:
+    """Split OrcaSlicer semicolon- or comma-separated list values cleanly."""
+    sep = ";" if ";" in raw else ","
+    return [part.strip().strip('"').strip("'") for part in raw.split(sep)]
+
+
+def _parse_hex_rgb(raw: str) -> list[int]:
+    """Convert #RRGGBB / #RGB hex string into [R, G, B], falling back to default green."""
+    s = (raw or "").strip().lstrip("#")
+    if len(s) == 3:
+        s = "".join(ch * 2 for ch in s)
+    if len(s) >= 6:
+        try:
+            return [int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16)]
+        except ValueError:
+            pass
+    return list(_DEFAULT_RGB)
+
+
+def _parse_usage_list_mm(text: str) -> list[float]:
+    """Parse all per-filament usage numbers from '; filament used [mm] = ...'."""
+    m = _RE_FILAMENT_MM.search(text)
+    if not m:
+        return []
+    vals: list[float] = []
+    for tok in re.findall(r"[0-9]+(?:\.[0-9]+)?", m.group(1)):
+        try:
+            vals.append(float(tok))
+        except ValueError:
+            continue
+    return vals
+
+
+def _build_paint_info(text: str, usages_mm: list[float]) -> list[dict[str, Any]]:
+    """Build Anycubic paint_info entries from actual used slots, filament_type, and filament_colour."""
+    m_mat = _RE_FILAMENT_TYPE.search(text)
+    types = _split_slicer_list(m_mat.group(1)) if m_mat else []
+
+    m_col = _RE_FILAMENT_COLOUR.search(text)
+    colours = _split_slicer_list(m_col.group(1)) if m_col else []
+
+    used_indices: set[int] = set()
+    for idx, val in enumerate(usages_mm):
+        if val > 0.0:
+            used_indices.add(idx)
+
+    for m_tool in _RE_TOOL_CMD.finditer(text):
+        idx = int(m_tool.group(1))
+        if 0 <= idx < 64:
+            used_indices.add(idx)
+
+    if not used_indices:
+        used_indices.add(0)
+
+    fallback_mat = next((t for t in types if t), "PLA")
+    entries: list[dict[str, Any]] = []
+    for idx in sorted(used_indices):
+        mat = types[idx] if idx < len(types) and types[idx] else fallback_mat
+        rgb = _parse_hex_rgb(colours[idx]) if idx < len(colours) and colours[idx] else list(_DEFAULT_RGB)
+        entries.append(
+            {
+                "material_type": mat,
+                "paint_color": rgb,
+                "paint_index": idx,
+            }
+        )
+    return entries
 
 
 def adapt_gcode_text(text: str, model_name: str = "model") -> str:
@@ -28,11 +101,9 @@ def adapt_gcode_text(text: str, model_name: str = "model") -> str:
         return text
 
     # Parse key stats from OrcaSlicer metadata
-    m_mat = _RE_FILAMENT_TYPE.search(text)
-    material = (m_mat.group(1).strip().split(";")[0].split(",")[0].strip() if m_mat else "PLA") or "PLA"
-
-    m_mm = _RE_FILAMENT_MM.search(text)
-    used_m = float(m_mm.group(1)) / 1000.0 if m_mm else 1.0
+    usages_mm = _parse_usage_list_mm(text)
+    total_mm = sum(usages_mm)
+    used_m = total_mm / 1000.0 if total_mm > 0.0 else 1.0
 
     m_time = _RE_PRINT_TIME.search(text)
     print_time = m_time.group(1).strip() if m_time else "10m 0s"
@@ -66,7 +137,7 @@ def adapt_gcode_text(text: str, model_name: str = "model") -> str:
         ensure_ascii=False,
     )
     paint_info = json.dumps(
-        [{"material_type": material, "paint_color": [0, 174, 66], "paint_index": 0}],
+        _build_paint_info(text, usages_mm),
         separators=(",", ":"),
         ensure_ascii=False,
     )
