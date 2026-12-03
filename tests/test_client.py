@@ -726,6 +726,47 @@ class TestSSLContextAudit(unittest.TestCase):
             probe_out,
         )
 
+    def test_mqtt_tempature_report_and_idle_temp_fan_orders(self) -> None:
+        from orcacubic.mqtt_client import parse_mqtt_telemetry
+
+        patch = parse_mqtt_telemetry(
+            {
+                "type": "tempature",
+                "action": "auto",
+                "state": "done",
+                "data": {
+                    "curr_nozzle_temp": 238,
+                    "target_nozzle_temp": 240,
+                    "curr_hotbed_temp": 75,
+                    "target_hotbed_temp": 75,
+                },
+            }
+        )
+        self.assertEqual(patch["nozzle_temp"], 238.0)
+        self.assertEqual(patch["target_nozzle_temp"], 240.0)
+        self.assertEqual(patch["bed_temp"], 75.0)
+        self.assertEqual(patch["target_bed_temp"], 75.0)
+        self.assertNotIn("status", patch)
+
+        client = AnycubicCloudClient(token="tok_12345678901234567890")
+        sent: list[dict] = []
+
+        def fake_urlopen(req, timeout=30, context=None):
+            sent.append(json.loads(req.data.decode("utf-8")))
+            return _FakeHTTPResponse({"code": 1, "data": {}})
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            client.set_temperature(287246, target_nozzle_temp=215)
+            client.set_temperature(287246, target_hotbed_temp=65)
+            client.set_fan_speed(287246, fan_speed_pct=80)
+
+        self.assertEqual(sent[0]["order_id"], 1216)
+        self.assertEqual(sent[0]["data"], {"type": 0, "target_nozzle_temp": 215, "target_hotbed_temp": 0})
+        self.assertEqual(sent[1]["order_id"], 1216)
+        self.assertEqual(sent[1]["data"], {"type": 1, "target_nozzle_temp": 0, "target_hotbed_temp": 65})
+        self.assertEqual(sent[2]["order_id"], 1221)
+        self.assertEqual(sent[2]["data"], {"fan_speed_pct": 80})
+
 
 if __name__ == "__main__":
     unittest.main()

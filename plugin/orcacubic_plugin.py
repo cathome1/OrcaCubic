@@ -7,7 +7,7 @@
 # name = "OrcaCubic (Anycubic Cloud)"
 # description = "Remote printing, live dashboard, WebRTC camera & timelapses for Anycubic Cloud FDM printers"
 # author = "cathome1"
-# version = "0.5.3"
+# version = "0.6.0"
 # ///
 
 """OrcaSlicer 2.5+ plugin for Anycubic Cloud (all Anycubic Cloud FDM printers)."""
@@ -1030,6 +1030,29 @@ _PAGE_HTML = """<!DOCTYPE html>
       <button id="btnCamStart" class="secondary" data-i18n="btn_cam_start" onclick="startCamera()">Включить камеру</button>
       <button id="btnCamStop" class="secondary" data-i18n="btn_cam_stop" onclick="stopCamera()" style="display:none;">Выключить камеру</button>
     </div>
+    <details id="thermalControls" style="margin-top:10px;">
+      <summary style="cursor:pointer; font-size:12px; color:var(--muted);" data-i18n="ctrl_thermal_summary">Температуры и обдув (на лету / предпрогрев)</summary>
+      <div class="row" style="margin-top:8px; gap:10px; flex-wrap:wrap; font-size:12px;">
+        <div class="row" style="gap:4px;">
+          <span class="sub" data-i18n="stat_nozzle">Сопло</span>
+          <input id="ctrlNozzle" type="number" min="0" max="300" step="5" value="210" style="width:66px; padding:4px 6px;" />
+          <button class="secondary" style="padding:4px 8px; font-size:12px;" data-i18n="btn_set" onclick="setNozzleTemp()">Задать</button>
+          <button class="secondary" style="padding:4px 7px; font-size:12px;" onclick="setNozzleTemp(0)">0°</button>
+        </div>
+        <div class="row" style="gap:4px;">
+          <span class="sub" data-i18n="stat_bed">Стол</span>
+          <input id="ctrlBed" type="number" min="0" max="120" step="5" value="60" style="width:60px; padding:4px 6px;" />
+          <button class="secondary" style="padding:4px 8px; font-size:12px;" data-i18n="btn_set" onclick="setBedTemp()">Задать</button>
+          <button class="secondary" style="padding:4px 7px; font-size:12px;" onclick="setBedTemp(0)">0°</button>
+        </div>
+        <div class="row" style="gap:4px;">
+          <span class="sub" data-i18n="ctrl_fan">Обдув %</span>
+          <input id="ctrlFan" type="number" min="0" max="100" step="10" value="100" style="width:58px; padding:4px 6px;" />
+          <button class="secondary" style="padding:4px 8px; font-size:12px;" data-i18n="btn_set" onclick="setFanSpeed()">Задать</button>
+          <button class="secondary" style="padding:4px 7px; font-size:12px;" onclick="setFanSpeed(0)">0%</button>
+        </div>
+      </div>
+    </details>
     <div id="cameraBox" style="display:none; margin-top: 12px;">
       <div id="camViewport" style="width:100%; aspect-ratio:4/3; max-height:420px; margin:0 auto; background:#000; border-radius:8px; overflow:hidden; position:relative;">
         <video id="camVideo" autoplay playsinline muted style="width:100%; height:100%; object-fit:cover; display:block; background:#000; transform-origin:center center; transition:transform 0.08s linear;"></video>
@@ -1303,7 +1326,10 @@ _PAGE_HTML = """<!DOCTYPE html>
       cfg_sec_limits: 'Kinematics & Limits',
       cfg_sec_extruder: 'Extruder & Build Volume',
       cfg_expand: '⛶ Expand',
-      cfg_3d_hint: '3D: drag to rotate · scroll to zoom · double-click to reset · drag bottom-right corner to resize window.'
+      cfg_3d_hint: '3D: drag to rotate · scroll to zoom · double-click to reset · drag bottom-right corner to resize window.',
+      ctrl_thermal_summary: 'Temperatures & Fan (live / preheat)',
+      ctrl_fan: 'Fan %',
+      btn_set: 'Set'
     },
     ru: {
       checking_status: 'Проверка состояния...',
@@ -1437,7 +1463,10 @@ _PAGE_HTML = """<!DOCTYPE html>
       cfg_sec_limits: 'Кинематика и лимиты',
       cfg_sec_extruder: 'Экструдер и область печати',
       cfg_expand: '⛶ Развернуть',
-      cfg_3d_hint: '3D: перетащите мышкой для вращения · колёсико — масштаб · двойной клик — сброс · потяните за правый нижний угол для изменения размера окна.'
+      cfg_3d_hint: '3D: перетащите мышкой для вращения · колёсико — масштаб · двойной клик — сброс · потяните за правый нижний угол для изменения размера окна.',
+      ctrl_thermal_summary: 'Температуры и обдув (на лету / предпрогрев)',
+      ctrl_fan: 'Обдув %',
+      btn_set: 'Задать'
     }
   };
   let _lang = (navigator.language || '').toLowerCase().startsWith('ru') ? 'ru' : 'en';
@@ -1504,6 +1533,27 @@ _PAGE_HTML = """<!DOCTYPE html>
     if (!val) return;
     send({action: 'printer_control', cmd: 'print_speed', param: val});
     document.getElementById('speedSelect').value = '';
+  }
+  function setNozzleTemp(overrideVal) {
+    const raw = overrideVal !== undefined ? overrideVal : parseInt(document.getElementById('ctrlNozzle').value, 10);
+    if (isNaN(raw)) return;
+    const val = Math.max(0, Math.min(300, raw));
+    document.getElementById('ctrlNozzle').value = val;
+    send({action: 'printer_control', cmd: 'set_nozzle', param: val});
+  }
+  function setBedTemp(overrideVal) {
+    const raw = overrideVal !== undefined ? overrideVal : parseInt(document.getElementById('ctrlBed').value, 10);
+    if (isNaN(raw)) return;
+    const val = Math.max(0, Math.min(120, raw));
+    document.getElementById('ctrlBed').value = val;
+    send({action: 'printer_control', cmd: 'set_bed', param: val});
+  }
+  function setFanSpeed(overrideVal) {
+    const raw = overrideVal !== undefined ? overrideVal : parseInt(document.getElementById('ctrlFan').value, 10);
+    if (isNaN(raw)) return;
+    const val = Math.max(0, Math.min(100, raw));
+    document.getElementById('ctrlFan').value = val;
+    send({action: 'printer_control', cmd: 'set_fan', param: val});
   }
 
   let _camWs = null;
@@ -3340,7 +3390,15 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
             cfg = load_config(path=_CONFIG_FILE)
             cmd = str(data.get("cmd") or "")
             param = data.get("param")
-            if not cfg.token or cmd not in ("pause", "resume", "stop", "print_speed"):
+            if not cfg.token or cmd not in (
+                "pause",
+                "resume",
+                "stop",
+                "print_speed",
+                "set_nozzle",
+                "set_bed",
+                "set_fan",
+            ):
                 return
             self._emit_state(
                 cfg=cfg,
@@ -3352,6 +3410,7 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
                     client = AnycubicCloudClient(token=cfg.token)
                     printer = _resolve_target_printer(client, cfg)
                     pid = printer.printer_id
+                    is_active_job = printer.status in ("printing", "paused")
                     if cmd == "pause":
                         client.pause_print(printer_id=pid)
                         msg = self._tr(f"Pause sent to {printer.name}.", f"Пауза отправлена на {printer.name}.", cfg)
@@ -3361,6 +3420,27 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
                     elif cmd == "stop":
                         client.stop_print(printer_id=pid)
                         msg = self._tr(f"Print stopped on {printer.name}.", f"Печать остановлена на {printer.name}.", cfg)
+                    elif cmd == "set_nozzle":
+                        temp = max(0, min(300, int(str(param))))
+                        if is_active_job:
+                            client.update_print_settings(printer_id=pid, settings={"target_nozzle_temp": temp})
+                        else:
+                            client.set_temperature(printer_id=pid, target_nozzle_temp=temp)
+                        msg = self._tr(f"Nozzle target set to {temp} °C on {printer.name}.", f"Целевая температура сопла {temp} °C отправлена на {printer.name}.", cfg)
+                    elif cmd == "set_bed":
+                        temp = max(0, min(120, int(str(param))))
+                        if is_active_job:
+                            client.update_print_settings(printer_id=pid, settings={"target_hotbed_temp": temp})
+                        else:
+                            client.set_temperature(printer_id=pid, target_hotbed_temp=temp)
+                        msg = self._tr(f"Bed target set to {temp} °C on {printer.name}.", f"Целевая температура стола {temp} °C отправлена на {printer.name}.", cfg)
+                    elif cmd == "set_fan":
+                        pct = max(0, min(100, int(str(param))))
+                        if is_active_job:
+                            client.update_print_settings(printer_id=pid, settings={"fan_speed_pct": pct})
+                        else:
+                            client.set_fan_speed(printer_id=pid, fan_speed_pct=pct)
+                        msg = self._tr(f"Fan speed set to {pct}% on {printer.name}.", f"Обдув {pct}% отправлен на {printer.name}.", cfg)
                     else:
                         speed_mode = max(1, min(3, int(str(param))))
                         client.update_print_settings(

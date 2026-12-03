@@ -47,6 +47,8 @@ ORDER_ID_PAUSE_PRINT = 2
 ORDER_ID_RESUME_PRINT = 3
 ORDER_ID_STOP_PRINT = 4
 ORDER_ID_PRINT_SETTINGS = 6
+ORDER_ID_SET_TEMPERATURE = 1216
+ORDER_ID_SET_FAN_SPEED = 1221
 
 # HTTP / API codes that indicate expired or invalid session token
 AUTH_ERROR_CODES = {401, 403, 10001, 10002, 10003, 20001}
@@ -965,6 +967,58 @@ class AnycubicCloudClient:
                 "data": None,
                 "ams_info": None,
                 "settings": settings or {},
+            },
+        )
+
+    def set_temperature(
+        self,
+        printer_id: int,
+        target_nozzle_temp: Optional[int] = None,
+        target_hotbed_temp: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Set nozzle and/or bed temperature directly (works in idle without a print job)."""
+        if target_nozzle_temp is None and target_hotbed_temp is None:
+            raise AnycubicError("Specify target_nozzle_temp and/or target_hotbed_temp.")
+        if target_nozzle_temp is not None and target_hotbed_temp is not None:
+            temp_type = 2
+        elif target_nozzle_temp is not None:
+            temp_type = 0
+        else:
+            temp_type = 1
+        return self._request_json(
+            "POST",
+            EP_SEND_ORDER,
+            body={
+                "order_id": ORDER_ID_SET_TEMPERATURE,
+                "printer_id": int(printer_id),
+                "project_id": 0,
+                "data": {
+                    "type": temp_type,
+                    "target_nozzle_temp": int(target_nozzle_temp or 0),
+                    "target_hotbed_temp": int(target_hotbed_temp or 0),
+                },
+                "ams_info": None,
+                "settings": None,
+            },
+        )
+
+    def set_fan_speed(
+        self,
+        printer_id: int,
+        fan_speed_pct: int,
+    ) -> Dict[str, Any]:
+        """Set part cooling fan speed directly (0..100%, works in idle without a print job)."""
+        pct = max(0, min(100, int(fan_speed_pct)))
+        return self._request_json(
+            "POST",
+            EP_SEND_ORDER,
+            body={
+                "order_id": ORDER_ID_SET_FAN_SPEED,
+                "printer_id": int(printer_id),
+                "project_id": 0,
+                "data": {"fan_speed_pct": pct},
+                "ams_info": None,
+                "settings": None,
             },
         )
 

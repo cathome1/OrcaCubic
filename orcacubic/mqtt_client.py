@@ -24,6 +24,7 @@ MQTT_HOST = "mqtt-universe.anycubic.com"
 MQTT_PORT = 8883
 MQTT_KEEPALIVE = 45
 MQTT_SUB_TEMPLATE = "anycubic/anycubicCloud/v1/+/public/{machine_type}/{printer_key}/#"
+MQTT_SUB_PRINTER_TEMPLATE = "anycubic/anycubicCloud/v1/printer/app/{machine_type}/{printer_key}/#"
 
 # Public RSA-2048 key of Anycubic Cloud MQTT broker (used to encrypt workbench JWT password).
 _BROKER_PUB_B64 = (
@@ -181,15 +182,25 @@ def parse_mqtt_telemetry(payload_dict: Dict[str, Any]) -> Dict[str, Any]:
             except (ValueError, TypeError):
                 pass
 
+    msg_type = str(payload_dict.get("type") or "").lower().strip()
     state_str = str(payload_dict.get("state") or data.get("state") or "").lower().strip()
-    if state_str in ("free", "idle", "finished", "stop", "stopped"):
-        patch["status"] = "idle"
-    elif state_str in ("downloading", "download", "receiving"):
-        patch["status"] = "downloading"
-    elif state_str in ("printing", "running", "heating", "leveling"):
-        patch["status"] = "printing"
-    elif state_str in ("pause", "paused"):
-        patch["status"] = "paused"
+    if msg_type in ("print", "status", "info", ""):
+        if state_str in ("free", "idle", "finished", "stop", "stopped"):
+            patch["status"] = "idle"
+        elif state_str in ("downloading", "download", "receiving"):
+            patch["status"] = "downloading"
+        elif state_str in ("printing", "running", "heating", "leveling"):
+            patch["status"] = "printing"
+        elif state_str in ("pause", "paused"):
+            patch["status"] = "paused"
+
+    if data.get("fan_speed_pct") is not None:
+        try:
+            fv = int(float(data["fan_speed_pct"]))
+            if 0 <= fv <= 100:
+                patch["fan_speed_pct"] = fv
+        except (ValueError, TypeError):
+            pass
 
     if data.get("progress") is not None:
         try:
@@ -292,11 +303,11 @@ class AnycubicMqttWatcher:
                 continue
 
             key_to_pid = {key: pid for pid, _mt, key in targets if key}
-            topics = [
-                MQTT_SUB_TEMPLATE.format(machine_type=mt, printer_key=key)
-                for _pid, mt, key in targets
-                if mt and key
-            ]
+            topics: List[str] = []
+            for _pid, mt, key in targets:
+                if mt and key:
+                    topics.append(MQTT_SUB_TEMPLATE.format(machine_type=mt, printer_key=key))
+                    topics.append(MQTT_SUB_PRINTER_TEMPLATE.format(machine_type=mt, printer_key=key))
             if not topics:
                 self._stop.wait(5.0)
                 continue
