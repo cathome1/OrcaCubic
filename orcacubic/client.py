@@ -11,7 +11,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
@@ -47,6 +47,10 @@ ORDER_ID_PAUSE_PRINT = 2
 ORDER_ID_RESUME_PRINT = 3
 ORDER_ID_STOP_PRINT = 4
 ORDER_ID_PRINT_SETTINGS = 6
+ORDER_ID_LIST_UDISK = 101
+ORDER_ID_DELETE_UDISK = 102
+ORDER_ID_LIST_LOCAL = 103
+ORDER_ID_DELETE_LOCAL = 104
 ORDER_ID_SET_TEMPERATURE = 1216
 ORDER_ID_SET_FAN_SPEED = 1221
 
@@ -78,6 +82,9 @@ class PrinterSummary:
     total_print_time: str = ""
     material_used: str = ""
     print_count: int = 0
+    img_url: str = ""
+    type_function_ids: List[int] = field(default_factory=list)
+    multi_color_box: List[Dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -103,6 +110,9 @@ class PrinterSummary:
             "total_print_time": self.total_print_time,
             "material_used": self.material_used,
             "print_count": self.print_count,
+            "img_url": self.img_url,
+            "type_function_ids": list(self.type_function_ids),
+            "multi_color_box": list(self.multi_color_box),
         }
 
 
@@ -285,6 +295,26 @@ def _normalize_printer(raw: Dict[str, Any]) -> PrinterSummary:
         raw_fw = raw_fw.get("firmware_version") or raw_fw.get("version") or ""
     firmware_version = str(raw_fw or "").strip()
 
+    raw_tfids = raw.get("type_function_ids")
+    type_function_ids: List[int] = []
+    if isinstance(raw_tfids, list):
+        for fid in raw_tfids:
+            if isinstance(fid, bool):
+                continue
+            try:
+                type_function_ids.append(int(fid))
+            except (ValueError, TypeError):
+                continue
+
+    raw_mcb = raw.get("multi_color_box")
+    multi_color_box: List[Dict[str, Any]] = []
+    if isinstance(raw_mcb, list):
+        for box in raw_mcb:
+            if isinstance(box, dict):
+                multi_color_box.append(box)
+    elif isinstance(raw_mcb, dict) and raw_mcb:
+        multi_color_box.append(raw_mcb)
+
     return PrinterSummary(
         printer_id=pid,
         name=name,
@@ -308,6 +338,9 @@ def _normalize_printer(raw: Dict[str, Any]) -> PrinterSummary:
         total_print_time=str(base_info.get("print_totaltime") or "").strip(),
         material_used=str(base_info.get("material_used") or "").strip(),
         print_count=_to_int(base_info.get("print_count"), 0),
+        img_url=str(raw.get("img") or "").strip(),
+        type_function_ids=type_function_ids,
+        multi_color_box=multi_color_box,
     )
 
 
@@ -536,6 +569,12 @@ class AnycubicCloudClient:
                     live.model = p.model
                 if not live.name and p.name:
                     live.name = p.name
+                if not live.img_url and p.img_url:
+                    live.img_url = p.img_url
+                if not live.type_function_ids and p.type_function_ids:
+                    live.type_function_ids = list(p.type_function_ids)
+                if not live.multi_color_box and p.multi_color_box:
+                    live.multi_color_box = list(p.multi_color_box)
                 enriched.append(live)
             except AnycubicError:
                 enriched.append(p)
@@ -964,9 +1003,7 @@ class AnycubicCloudClient:
                 "order_id": ORDER_ID_PRINT_SETTINGS,
                 "printer_id": int(printer_id),
                 "project_id": pid,
-                "data": None,
-                "ams_info": None,
-                "settings": settings or {},
+                "data": {"settings": settings or {}},
             },
         )
 
@@ -976,7 +1013,11 @@ class AnycubicCloudClient:
         target_nozzle_temp: Optional[int] = None,
         target_hotbed_temp: Optional[int] = None,
     ) -> Dict[str, Any]:
-        """Set nozzle and/or bed temperature directly (works in idle without a print job)."""
+        """Set nozzle and/or bed temperature directly (works in idle without a print job).
+
+        Anycubic requires printer-level orders to pass ``order_id`` as a string and
+        omit ``project_id`` completely (otherwise the server returns OK and the printer ignores it).
+        """
         if target_nozzle_temp is None and target_hotbed_temp is None:
             raise AnycubicError("Specify target_nozzle_temp and/or target_hotbed_temp.")
         if target_nozzle_temp is not None and target_hotbed_temp is not None:
@@ -989,16 +1030,13 @@ class AnycubicCloudClient:
             "POST",
             EP_SEND_ORDER,
             body={
-                "order_id": ORDER_ID_SET_TEMPERATURE,
+                "order_id": str(ORDER_ID_SET_TEMPERATURE),
                 "printer_id": int(printer_id),
-                "project_id": 0,
                 "data": {
                     "type": temp_type,
                     "target_nozzle_temp": int(target_nozzle_temp or 0),
                     "target_hotbed_temp": int(target_hotbed_temp or 0),
                 },
-                "ams_info": None,
-                "settings": None,
             },
         )
 
@@ -1013,10 +1051,94 @@ class AnycubicCloudClient:
             "POST",
             EP_SEND_ORDER,
             body={
-                "order_id": ORDER_ID_SET_FAN_SPEED,
+                "order_id": str(ORDER_ID_SET_FAN_SPEED),
+                "printer_id": int(printer_id),
+                "data": {"fan_speed_pct": pct},
+            },
+        )
+
+    def request_printer_files(
+        self,
+        printer_id: int,
+        source: str = "local",
+        path: str = "/",
+    ) -> Dict[str, Any]:
+        """Request file list from printer internal storage ('local') or USB drive ('udisk').
+
+        Results arrive asynchronously over MQTT as type='file', action='listLocal'|'listUdisk'.
+        """
+        src = (source or "local").strip().lower()
+        order_id = ORDER_ID_LIST_UDISK if src == "udisk" else ORDER_ID_LIST_LOCAL
+        clean_path = (path or "/").strip() or "/"
+        if not clean_path.startswith("/"):
+            clean_path = "/" + clean_path
+        return self._request_json(
+            "POST",
+            EP_SEND_ORDER,
+            body={
+                "order_id": order_id,
+                "printer_id": int(printer_id),
+                "data": {"path": clean_path},
+            },
+        )
+
+    def delete_printer_file(
+        self,
+        printer_id: int,
+        filename: str,
+        source: str = "local",
+        path: str = "/",
+    ) -> Dict[str, Any]:
+        """Delete a file from printer internal storage ('local') or USB drive ('udisk')."""
+        fname = (filename or "").strip()
+        if not fname:
+            raise AnycubicError("Filename is required to delete a printer file.")
+        src = (source or "local").strip().lower()
+        order_id = ORDER_ID_DELETE_UDISK if src == "udisk" else ORDER_ID_DELETE_LOCAL
+        clean_path = (path or "/").strip() or "/"
+        if not clean_path.startswith("/"):
+            clean_path = "/" + clean_path
+        return self._request_json(
+            "POST",
+            EP_SEND_ORDER,
+            body={
+                "order_id": order_id,
+                "printer_id": int(printer_id),
+                "data": {"filename": fname, "path": clean_path},
+            },
+        )
+
+    def start_print_printer_file(
+        self,
+        printer_id: int,
+        filename: str,
+        source: str = "local",
+        path: str = "/",
+    ) -> Dict[str, Any]:
+        """Start printing a file stored on printer internal storage ('local') or USB ('udisk')."""
+        fname = (filename or "").strip()
+        if not fname:
+            raise AnycubicError("Filename is required to start printing a printer file.")
+        src = (source or "local").strip().lower()
+        filetype = 2 if src == "udisk" else 1
+        clean_path = (path or "/").strip() or "/"
+        if not clean_path.startswith("/"):
+            clean_path = "/" + clean_path
+        return self._request_json(
+            "POST",
+            EP_SEND_ORDER,
+            body={
+                "order_id": ORDER_ID_START_PRINT,
                 "printer_id": int(printer_id),
                 "project_id": 0,
-                "data": {"fan_speed_pct": pct},
+                "data": {
+                    "filetype": filetype,
+                    "filename": fname,
+                    "filepath": clean_path,
+                    "file_id": 0,
+                    "is_delete_file": 0,
+                    "project_type": 1,
+                },
                 "ams_info": None,
                 "settings": None,
             },
@@ -1032,8 +1154,10 @@ class AnycubicCloudClient:
         ams_box_mapping: Optional[List[Dict[str, Any]]] = None,
         progress_cb: Optional[ProgressCallback] = None,
         cancel_cb: Optional[CancelCallback] = None,
+        is_delete_file: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """Upload G-code and optionally start printing immediately."""
+        delete_after = True if is_delete_file is None else bool(is_delete_file)
         file_id = self.upload_gcode(
             file_path=file_path,
             remote_name=remote_name,
@@ -1055,7 +1179,7 @@ class AnycubicCloudClient:
                     self.start_print(
                         printer_id=printer_id,
                         file_id=file_id,
-                        is_delete_file=True,
+                        is_delete_file=delete_after,
                         camera_timelapse=camera_timelapse,
                         ams_box_mapping=ams_box_mapping,
                     )

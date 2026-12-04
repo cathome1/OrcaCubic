@@ -16,6 +16,7 @@ import os
 import socket
 import ssl
 import struct
+import sys
 import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -234,7 +235,53 @@ def parse_mqtt_telemetry(payload_dict: Dict[str, Any]) -> Dict[str, Any]:
     if isinstance(fname, str) and fname.strip():
         patch["current_file"] = fname.strip()
 
+    if patch:
+        patch["online"] = True
+
     return patch
+
+
+def parse_mqtt_file_list(payload: Dict[str, Any]) -> Optional[Tuple[str, List[Dict[str, Any]]]]:
+    """Extract (source, records) from an Anycubic MQTT file/listLocal or file/listUdisk message."""
+    if not isinstance(payload, dict) or payload.get("type") != "file":
+        return None
+    action = str(payload.get("action") or "")
+    if action == "listLocal":
+        source = "local"
+    elif action == "listUdisk":
+        source = "udisk"
+    else:
+        return None
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        return (source, [])
+    raw_records = data.get("records")
+    if not isinstance(raw_records, list):
+        return (source, [])
+    records: List[Dict[str, Any]] = []
+    for item in raw_records:
+        if not isinstance(item, dict):
+            continue
+        fname = str(item.get("filename") or "").strip()
+        if not fname:
+            continue
+        try:
+            size_val = int(item.get("size") or 0)
+        except (ValueError, TypeError):
+            size_val = 0
+        try:
+            ts_val = int(item.get("timestamp") or 0)
+        except (ValueError, TypeError):
+            ts_val = 0
+        records.append(
+            {
+                "filename": fname,
+                "is_dir": bool(item.get("is_dir", False)),
+                "size": max(0, size_val),
+                "timestamp": max(0, ts_val),
+            }
+        )
+    return (source, records)
 
 
 class AnycubicMqttWatcher:
@@ -243,8 +290,10 @@ class AnycubicMqttWatcher:
     def __init__(
         self,
         on_telemetry: Callable[[int, Dict[str, Any]], None],
+        on_file_list: Optional[Callable[[int, str, List[Dict[str, Any]]], None]] = None,
     ) -> None:
         self._on_telemetry = on_telemetry
+        self._on_file_list = on_file_list
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
@@ -253,6 +302,14 @@ class AnycubicMqttWatcher:
         # List of (printer_id, machine_type, printer_key)
         self._targets: List[Tuple[int, str, str]] = []
         self._sock: Optional[socket.socket] = None
+        self._connected = threading.Event()
+
+    @property
+    def is_connected(self) -> bool:
+        return self._connected.is_set()
+
+    def wait_connected(self, timeout: float = 3.0) -> bool:
+        return self._connected.wait(timeout=timeout)
 
     def configure(
         self,
@@ -314,8 +371,17 @@ class AnycubicMqttWatcher:
 
             sock: Optional[socket.socket] = None
             try:
-                cid, uname, pwd = build_mqtt_credentials(token, email, prefix="web")
-                ctx = ssl.create_default_context()
+                cid, uname, pwd = build_mqtt_credentials(token, email, prefix="slicer")
+                # Use bare SSLContext (NOT create_default_context) so OrcaSlicer's
+                # audit sandbox never blocks on reading OS CA files via open().
+                # Also allow @SECLEVEL=0 for OpenSSL 3.x (embedded in OrcaSlicer),
+                # because mqtt-universe.anycubic.com uses a legacy cert/sig that
+                # OpenSSL 3 rejects with SSLV3_ALERT_HANDSHAKE_FAILURE at default SECLEVEL.
+                ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+                try:
+                    ctx.set_ciphers("ALL:@SECLEVEL=0")
+                except ssl.SSLError:
+                    pass
                 ctx.check_hostname = False
                 ctx.verify_mode = ssl.CERT_NONE
                 raw = socket.create_connection((MQTT_HOST, MQTT_PORT), timeout=10.0)
@@ -331,6 +397,7 @@ class AnycubicMqttWatcher:
 
                 pkt_id = (pkt_id % 65000) + 1
                 sock.sendall(_build_subscribe_packet(pkt_id, topics))
+                self._connected.set()
                 backoff = 2.0
                 last_ping = time.monotonic()
                 sock.settimeout(5.0)
@@ -361,14 +428,19 @@ class AnycubicMqttWatcher:
                         if matched_pid is not None and msg_bytes:
                             try:
                                 parsed = json.loads(msg_bytes.decode("utf-8", errors="ignore"))
+                                file_res = parse_mqtt_file_list(parsed)
+                                if file_res is not None and self._on_file_list is not None:
+                                    self._on_file_list(matched_pid, file_res[0], file_res[1])
                                 patch = parse_mqtt_telemetry(parsed)
                                 if patch:
                                     self._on_telemetry(matched_pid, patch)
                             except Exception:
                                 pass
-            except Exception:
-                pass
+            except Exception as exc:
+                if not self._stop.is_set():
+                    print(f"[OrcaCubic] MQTT loop error: {exc!r}", file=sys.stderr, flush=True)
             finally:
+                self._connected.clear()
                 with self._lock:
                     if self._sock is sock:
                         self._sock = None

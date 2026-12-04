@@ -141,6 +141,54 @@ class TestAnycubicClient(unittest.TestCase):
         self.assertEqual(printers[1].progress, 67)
         self.assertEqual(printers[1].current_file, "benchy.gcode")
 
+    def test_printer_img_url_and_type_function_ids(self) -> None:
+        client = AnycubicCloudClient(token="tok_12345678901234567890")
+
+        def fake_urlopen(req, timeout=30, context=None):
+            url = req.full_url
+            if "/work/printer/getPrinters" in url:
+                return _FakeHTTPResponse(
+                    {
+                        "code": 1,
+                        "data": [
+                            {
+                                "id": 201,
+                                "name": "Kobra S1",
+                                "machine_name": "Anycubic Kobra S1",
+                                "device_status": 1,
+                                "is_printing": 1,
+                                "img": "https://cdn.anycubic.com/printers/kobra-s1.png",
+                                "type_function_ids": [1, "2", 9, None, "bad", True],
+                            }
+                        ],
+                    }
+                )
+            if "/v2/printer/info" in url:
+                return _FakeHTTPResponse(
+                    {
+                        "code": 1,
+                        "data": {
+                            "id": 201,
+                            "name": "Kobra S1",
+                            "device_status": 1,
+                            "is_printing": 1,
+                            "curr_nozzle_temp": 25.0,
+                        },
+                    }
+                )
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            printers = client.get_printers_with_live_status()
+
+        self.assertEqual(len(printers), 1)
+        p = printers[0]
+        self.assertEqual(p.img_url, "https://cdn.anycubic.com/printers/kobra-s1.png")
+        self.assertEqual(p.type_function_ids, [1, 2, 9])
+        as_dict = p.to_dict()
+        self.assertEqual(as_dict["img_url"], "https://cdn.anycubic.com/printers/kobra-s1.png")
+        self.assertEqual(as_dict["type_function_ids"], [1, 2, 9])
+
     def test_expired_token_error(self) -> None:
         client = AnycubicCloudClient(token="expired_token_1234567890")
         fake_resp = _FakeHTTPResponse({"code": 401, "msg": "token expired"})
@@ -245,7 +293,7 @@ class TestAnycubicClient(unittest.TestCase):
             client.update_print_settings(287246, project_id=77, settings={"print_speed_mode": 3})
 
         self.assertEqual([b["order_id"] for b in bodies], [2, 3, 4, 6])
-        self.assertEqual(bodies[3]["settings"], {"print_speed_mode": 3})
+        self.assertEqual(bodies[3]["data"], {"settings": {"print_speed_mode": 3}})
 
     def test_gcode_adapter_adds_anycubic_blocks(self) -> None:
         sample = (
@@ -760,12 +808,73 @@ class TestSSLContextAudit(unittest.TestCase):
             client.set_temperature(287246, target_hotbed_temp=65)
             client.set_fan_speed(287246, fan_speed_pct=80)
 
-        self.assertEqual(sent[0]["order_id"], 1216)
+        self.assertEqual(sent[0]["order_id"], "1216")
+        self.assertNotIn("project_id", sent[0])
         self.assertEqual(sent[0]["data"], {"type": 0, "target_nozzle_temp": 215, "target_hotbed_temp": 0})
-        self.assertEqual(sent[1]["order_id"], 1216)
+        self.assertEqual(sent[1]["order_id"], "1216")
         self.assertEqual(sent[1]["data"], {"type": 1, "target_nozzle_temp": 0, "target_hotbed_temp": 65})
-        self.assertEqual(sent[2]["order_id"], 1221)
+        self.assertEqual(sent[2]["order_id"], "1221")
+        self.assertNotIn("project_id", sent[2])
         self.assertEqual(sent[2]["data"], {"fan_speed_pct": 80})
+
+    def test_printer_file_manager_orders_and_mqtt_parser(self):
+        from orcacubic.mqtt_client import parse_mqtt_file_list
+
+        parsed_udisk = parse_mqtt_file_list(
+            {
+                "type": "file",
+                "action": "listUdisk",
+                "state": "done",
+                "data": {
+                    "records": [
+                        {"is_dir": True, "filename": "tools", "size": 32768, "timestamp": 1777712066000},
+                        {"is_dir": False, "filename": "benchy.gcode", "size": 123456, "timestamp": 1796146862000},
+                    ]
+                },
+            }
+        )
+        self.assertIsNotNone(parsed_udisk)
+        self.assertEqual(parsed_udisk[0], "udisk")
+        self.assertEqual(len(parsed_udisk[1]), 2)
+        self.assertTrue(parsed_udisk[1][0]["is_dir"])
+        self.assertEqual(parsed_udisk[1][1]["filename"], "benchy.gcode")
+
+        parsed_local = parse_mqtt_file_list(
+            {
+                "type": "file",
+                "action": "listLocal",
+                "state": "done",
+                "data": {"records": [{"is_dir": False, "filename": "plate1.gcode", "size": 999, "timestamp": 1000}]},
+            }
+        )
+        self.assertEqual(parsed_local[0], "local")
+        self.assertEqual(parsed_local[1][0]["filename"], "plate1.gcode")
+
+        client = AnycubicCloudClient(token="tok_12345678901234567890")
+        sent: list[dict] = []
+
+        def fake_urlopen(req, timeout=30, context=None):
+            sent.append(json.loads(req.data.decode("utf-8")))
+            return _FakeHTTPResponse({"code": 1, "data": {}})
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            client.request_printer_files(287246, source="udisk", path="/tools")
+            client.request_printer_files(287246, source="local", path="/")
+            client.delete_printer_file(287246, "a.gcode", source="udisk", path="/tools")
+            client.delete_printer_file(287246, "b.gcode", source="local", path="/")
+            client.start_print_printer_file(287246, "b.gcode", source="local", path="/")
+            client.start_print_printer_file(287246, "a.gcode", source="udisk", path="/tools")
+
+        self.assertEqual(sent[0]["order_id"], 101)
+        self.assertEqual(sent[0]["data"], {"path": "/tools"})
+        self.assertEqual(sent[1]["order_id"], 103)
+        self.assertEqual(sent[2]["order_id"], 102)
+        self.assertEqual(sent[2]["data"], {"filename": "a.gcode", "path": "/tools"})
+        self.assertEqual(sent[3]["order_id"], 104)
+        self.assertEqual(sent[4]["order_id"], 1)
+        self.assertEqual(sent[4]["data"]["filetype"], 1)
+        self.assertEqual(sent[5]["data"]["filetype"], 2)
+        self.assertEqual(sent[5]["data"]["filepath"], "/tools")
 
 
 if __name__ == "__main__":

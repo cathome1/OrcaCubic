@@ -35,6 +35,9 @@ class OrcaCubicConfig:
     printer_id: Optional[int] = None
     printer_name: str = ""
     default_mode: str = "print"  # "print" | "upload_only"
+    print_plate_action: str = "print"  # "print" | "upload_only"
+    send_action: str = "upload_only"  # "upload_only" | "print"
+    keep_file_on_print: bool = False
     camera_transforms: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     timelapse_dir: str = ""
     timelapse_auto: bool = False
@@ -48,6 +51,9 @@ class OrcaCubicConfig:
             "printer_id": self.printer_id,
             "printer_name": self.printer_name,
             "default_mode": self.default_mode,
+            "print_plate_action": self.print_plate_action,
+            "send_action": self.send_action,
+            "keep_file_on_print": self.keep_file_on_print,
             "camera_transforms": self.camera_transforms,
             "timelapse_dir": self.timelapse_dir,
             "timelapse_auto": self.timelapse_auto,
@@ -75,6 +81,11 @@ def load_config(path: Path = DEFAULT_CONFIG_PATH) -> OrcaCubicConfig:
             cfg.printer_name = str(raw.get("printer_name", "") or "")
             mode = str(raw.get("default_mode", "print") or "print")
             cfg.default_mode = mode if mode in ("print", "upload_only") else "print"
+            ppa = str(raw.get("print_plate_action", "print") or "print")
+            cfg.print_plate_action = ppa if ppa in ("print", "upload_only") else "print"
+            sa = str(raw.get("send_action", "upload_only") or "upload_only")
+            cfg.send_action = sa if sa in ("upload_only", "print") else "upload_only"
+            cfg.keep_file_on_print = bool(raw.get("keep_file_on_print", False))
             ct = raw.get("camera_transforms")
             if isinstance(ct, dict):
                 cfg.camera_transforms = ct
