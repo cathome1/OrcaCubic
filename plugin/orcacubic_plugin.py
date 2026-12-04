@@ -7,7 +7,7 @@
 # name = "OrcaCubic (Anycubic Cloud)"
 # description = "Remote printing, live dashboard, WebRTC camera & timelapses for Anycubic Cloud FDM printers"
 # author = "cathome1"
-# version = "1.0.0"
+# version = "1.0.1"
 # ///
 
 """OrcaSlicer 2.5+ plugin for Anycubic Cloud (all Anycubic Cloud FDM printers)."""
@@ -926,9 +926,8 @@ _PAGE_HTML = """<!DOCTYPE html>
   .side-printer-name {
     font-size: 12px;
     font-weight: 600;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    line-height: 1.25;
+    word-break: break-word;
   }
   .side-printer-status {
     display: flex;
@@ -1161,8 +1160,8 @@ _PAGE_HTML = """<!DOCTYPE html>
     padding: 4px;
   }
   .hero-info { flex: 1; min-width: 0; }
-  .hero-title-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-  .hero-title { margin: 0; font-size: 18px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hero-title-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+  .hero-title { margin: 0; font-size: 18px; font-weight: 700; line-height: 1.25; word-break: break-word; }
   .stats-grid {
     display: grid;
     grid-template-columns: repeat(5, minmax(0, 1fr));
@@ -1251,8 +1250,8 @@ _PAGE_HTML = """<!DOCTYPE html>
     padding: 4px;
   }
   .printer-card-body { flex: 1; min-width: 0; }
-  .printer-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-  .printer-card-name { font-size: 14px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .printer-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+  .printer-card-name { font-size: 14px; font-weight: 700; line-height: 1.25; word-break: break-word; }
   .selected-pill {
     display: inline-block;
     font-size: 10px;
@@ -1450,10 +1449,10 @@ _PAGE_HTML = """<!DOCTYPE html>
                     <span id="monitorBadge" class="badge idle">Idle</span>
                   </div>
                   <div id="monitorModelMeta" class="sub" style="margin-top:3px;"></div>
+                  <div id="monitorLifetime" class="sub tabular" style="margin-top:4px; font-size:12px;"></div>
                 </div>
               </div>
               <div id="monitorFile" class="sub" data-i18n="no_active_job">No active print job</div>
-              <div id="monitorLifetime" class="sub tabular" style="margin-top:3px; font-size:12px;"></div>
               <div class="progress-track"><div id="monitorProgressBar" class="progress-fill"></div></div>
               <div class="stats-grid">
                 <div class="stat-box"><div class="stat-label" data-i18n="stat_progress">Progress</div><div class="stat-val" id="statProgress">0%</div></div>
@@ -3060,6 +3059,18 @@ _PAGE_HTML = """<!DOCTYPE html>
       if (p.nozzle_temp !== null && p.nozzle_temp !== undefined) tempParts.push(t('nozzle_short') + ' ' + Math.round(p.nozzle_temp) + '°C');
       if (p.bed_temp !== null && p.bed_temp !== undefined) tempParts.push(t('bed_short') + ' ' + Math.round(p.bed_temp) + '°C');
       const meta = [p.model || ('ID ' + p.printer_id), tempParts.join(' · ')].filter(Boolean).join(' · ');
+      const lifeParts = [];
+      if (p.total_print_time) {
+        const fmtTime = _lang === 'ru'
+          ? String(p.total_print_time).replace('hour', 'ч ').replace('min', 'м')
+          : String(p.total_print_time).replace('hour', 'h ').replace('min', 'm');
+        lifeParts.push(t('life_total') + fmtTime);
+      }
+      if (p.material_used) lifeParts.push(t('life_filament') + p.material_used);
+      if (p.print_count > 0) lifeParts.push(t('life_prints') + p.print_count);
+      const lifeLine = lifeParts.length
+        ? ('<div class="sub tabular" style="margin-top:4px;font-size:12px;">' + escapeHtml(lifeParts.join(' · ')) + '</div>')
+        : '';
       const fileLine = p.current_file ? ('<div class="sub" style="margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + escapeHtml(p.current_file) + '</div>') : '';
       const selPill = selected ? ('<span class="selected-pill">' + escapeHtml(t('selected_badge')) + '</span>') : '';
       div.innerHTML =
@@ -3068,7 +3079,7 @@ _PAGE_HTML = """<!DOCTYPE html>
           '<div class="printer-card-head"><span class="printer-card-name">' + escapeHtml(p.name) + '</span>' +
           '<span class="badge ' + effStatus + '">' + (statusMap[effStatus] || effStatus) + '</span></div>' +
           '<div class="sub tabular" style="margin-top:4px;">' + escapeHtml(meta) + '</div>' +
-          fileLine + selPill +
+          lifeLine + fileLine + selPill +
         '</div>';
       grid.appendChild(div);
     });
