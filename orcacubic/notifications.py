@@ -37,7 +37,7 @@ def send_telegram(
         data=body,
         headers={
             "Content-Type": "application/json",
-            "User-Agent": "OrcaCubic/1.3.0",
+            "User-Agent": "OrcaCubic/1.3.1",
         },
         method="POST",
     )
@@ -88,7 +88,7 @@ def send_discord(
         data=body,
         headers={
             "Content-Type": "application/json",
-            "User-Agent": "OrcaCubic/1.3.0",
+            "User-Agent": "OrcaCubic/1.3.1",
         },
         method="POST",
     )

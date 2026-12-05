@@ -1180,7 +1180,7 @@ class TestSSLContextAudit(unittest.TestCase):
     def test_v130_config_preheat_maintenance_and_masked_notifications(self) -> None:
         import orcacubic
 
-        self.assertEqual(orcacubic.__version__, "1.3.0")
+        self.assertEqual(orcacubic.__version__, "1.3.1")
         with tempfile.TemporaryDirectory() as tmp:
             cfg_path = Path(tmp) / "config.json"
             cfg = OrcaCubicConfig(

@@ -7,7 +7,7 @@
 # name = "OrcaCubic (Anycubic Cloud)"
 # description = "Remote printing, live dashboard, WebRTC camera & timelapses for Anycubic Cloud FDM printers"
 # author = "cathome1"
-# version = "1.3.0"
+# version = "1.3.1"
 # ///
 
 """OrcaSlicer 2.5+ plugin for Anycubic Cloud (all Anycubic Cloud FDM printers)."""
@@ -1510,7 +1510,10 @@ _PAGE_HTML = """<!DOCTYPE html>
 
     <div id="banner" class="banner"></div>
     <div id="updateBanner" class="update-banner">
-      <span id="updateBannerText"></span>
+      <a id="updateBannerLink" href="https://cloud.orcaslicer.com/app/plugins/plugin-hub/33add895-117e-47ea-a4b1-b0d2650b5e0c" target="_blank" rel="noopener noreferrer" style="color:inherit; text-decoration:none; display:flex; align-items:center; gap:10px; flex:1; cursor:pointer;">
+        <span id="updateBannerText"></span>
+        <span style="padding:2px 8px; border-radius:999px; font-size:11px; font-weight:600; background:rgba(0,184,148,0.22); border:1px solid rgba(0,184,148,0.5); color:#7ef0d6; white-space:nowrap;" data-i18n="update_open_hub">What's new ↗</span>
+      </a>
       <button class="secondary sm" style="padding:3px 9px;" onclick="dismissUpdateBanner()" title="Close">✕</button>
     </div>
 
@@ -2202,7 +2205,8 @@ _PAGE_HTML = """<!DOCTYPE html>
       settings_buttons_title: 'OrcaSlicer Print & Send Buttons',
       chk_check_updates: 'Notify when a new version is available',
       plugin_version_prefix: 'Installed version: v',
-      update_avail_msg: 'New version OrcaCubic v{latest} is available (installed: v{cur}) — update via OrcaSlicer Plugins menu or OrcaCloud.',
+      update_avail_msg: 'New version OrcaCubic v{latest} is available (installed: v{cur}) — update in OrcaSlicer: Plugins → Refresh → ⬆️',
+      update_open_hub: "What's new ↗",
       settings_lang_label: 'Interface language',
       not_signed_in_short: 'Not signed in',
       stat_chamber: 'Chamber',
@@ -2452,7 +2456,8 @@ _PAGE_HTML = """<!DOCTYPE html>
       settings_buttons_title: 'Кнопки печати в OrcaSlicer',
       chk_check_updates: 'Уведомлять о выходе новых версий',
       plugin_version_prefix: 'Установлена версия: v',
-      update_avail_msg: 'Доступна новая версия OrcaCubic v{latest} (установлена v{cur}) — обновите в меню Плагины OrcaSlicer или на OrcaCloud.',
+      update_avail_msg: 'Доступна новая версия OrcaCubic v{latest} (установлена v{cur}) — обновите в OrcaSlicer: Плагины → Обновить → ⬆️',
+      update_open_hub: 'Что нового ↗',
       settings_lang_label: 'Язык интерфейса',
       not_signed_in_short: 'Не авторизован',
       stat_chamber: 'Камера',
