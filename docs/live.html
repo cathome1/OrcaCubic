@@ -4,7 +4,6 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
 <title>OrcaCubic Live</title>
-<script async src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
   :root {
     --bg: #0f1318;
@@ -154,12 +153,26 @@
 </div>
 <script>
 (function() {
-  try {
-    if (window.Telegram && window.Telegram.WebApp) {
-      window.Telegram.WebApp.ready();
-      window.Telegram.WebApp.expand();
-    }
-  } catch (e) {}
+  (function signalTelegramReady() {
+    try {
+      if (window.TelegramWebviewProxy && window.TelegramWebviewProxy.postEvent) {
+        window.TelegramWebviewProxy.postEvent('web_app_ready', '');
+        window.TelegramWebviewProxy.postEvent('web_app_expand', '');
+      }
+      if (window.external && window.external.notify) {
+        window.external.notify(JSON.stringify({ eventType: 'web_app_ready', eventData: '' }));
+        window.external.notify(JSON.stringify({ eventType: 'web_app_expand', eventData: '' }));
+      }
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage(JSON.stringify({ eventType: 'web_app_ready', eventData: '' }), '*');
+        window.parent.postMessage(JSON.stringify({ eventType: 'web_app_expand', eventData: '' }), '*');
+      }
+      if (window.Telegram && window.Telegram.WebApp) {
+        window.Telegram.WebApp.ready();
+        window.Telegram.WebApp.expand();
+      }
+    } catch (e) {}
+  })();
 
   let _cfg = null;
   let _pc = null;
