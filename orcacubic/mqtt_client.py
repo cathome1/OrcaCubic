@@ -81,13 +81,13 @@ def rsa_pkcs1_v15_encrypt(message: bytes) -> bytes:
 
 
 def build_mqtt_credentials(
-    token: str, email: str, prefix: str = "web"
+    token: str, email: str, prefix: str = "web", suffix: str = ""
 ) -> Tuple[str, str, str]:
     """Return (client_id, username, password) for mqtt-universe.anycubic.com."""
     tok_bytes = token.encode("utf-8")
     m = hashlib.md5(tok_bytes).hexdigest()
     enc = base64.b64encode(rsa_pkcs1_v15_encrypt(tok_bytes)).decode("ascii")
-    client_id = f"{prefix}_{m}"
+    client_id = f"{prefix}_{m}_{suffix}" if suffix else f"{prefix}_{m}"
     md5b = hashlib.md5(f"{client_id}{enc}{client_id}".encode("utf-8")).hexdigest()
     username = f"user|{prefix}|{email}|{md5b}"
     return client_id, username, enc
@@ -303,6 +303,7 @@ class AnycubicMqttWatcher:
         self._targets: List[Tuple[int, str, str]] = []
         self._sock: Optional[socket.socket] = None
         self._connected = threading.Event()
+        self._session_suffix = os.urandom(3).hex()
 
     @property
     def is_connected(self) -> bool:
@@ -350,6 +351,8 @@ class AnycubicMqttWatcher:
     def _run(self) -> None:
         backoff = 2.0
         pkt_id = 1
+        last_err_text = ""
+        last_err_time = 0.0
         while not self._stop.is_set():
             with self._lock:
                 token = self._token
@@ -370,8 +373,11 @@ class AnycubicMqttWatcher:
                 continue
 
             sock: Optional[socket.socket] = None
+            connected_at = 0.0
             try:
-                cid, uname, pwd = build_mqtt_credentials(token, email, prefix="slicer")
+                cid, uname, pwd = build_mqtt_credentials(
+                    token, email, prefix="slicer", suffix=self._session_suffix
+                )
                 # Use bare SSLContext (NOT create_default_context) so OrcaSlicer's
                 # audit sandbox never blocks on reading OS CA files via open().
                 # Also allow @SECLEVEL=0 for OpenSSL 3.x (embedded in OrcaSlicer),
@@ -398,14 +404,17 @@ class AnycubicMqttWatcher:
                 pkt_id = (pkt_id % 65000) + 1
                 sock.sendall(_build_subscribe_packet(pkt_id, topics))
                 self._connected.set()
-                backoff = 2.0
-                last_ping = time.monotonic()
+                connected_at = time.monotonic()
+                last_ping = connected_at
                 sock.settimeout(5.0)
 
                 while not self._stop.is_set():
-                    if time.monotonic() - last_ping >= MQTT_KEEPALIVE - 5:
+                    now_m = time.monotonic()
+                    if connected_at and (now_m - connected_at) >= 15.0:
+                        backoff = 2.0
+                    if now_m - last_ping >= MQTT_KEEPALIVE - 5:
                         sock.sendall(b"\xC0\x00")  # PINGREQ
-                        last_ping = time.monotonic()
+                        last_ping = now_m
                     try:
                         hdr, body = _read_packet(sock)
                     except socket.timeout:
@@ -438,7 +447,12 @@ class AnycubicMqttWatcher:
                                 pass
             except Exception as exc:
                 if not self._stop.is_set():
-                    print(f"[OrcaCubic] MQTT loop error: {exc!r}", file=sys.stderr, flush=True)
+                    err_text = repr(exc)
+                    now_e = time.monotonic()
+                    if err_text != last_err_text or (now_e - last_err_time) >= 60.0:
+                        print(f"[OrcaCubic] MQTT loop error: {err_text}", file=sys.stderr, flush=True)
+                        last_err_text = err_text
+                        last_err_time = now_e
             finally:
                 self._connected.clear()
                 with self._lock:
@@ -452,4 +466,4 @@ class AnycubicMqttWatcher:
 
             if not self._stop.is_set():
                 self._stop.wait(backoff)
-                backoff = min(30.0, backoff * 2.0)
+                backoff = min(60.0, backoff * 2.0)
