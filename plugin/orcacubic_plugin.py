@@ -7,7 +7,7 @@
 # name = "OrcaCubic (Anycubic Cloud)"
 # description = "Remote printing, live dashboard, WebRTC camera & timelapses for Anycubic Cloud FDM printers"
 # author = "cathome1"
-# version = "1.4.0"
+# version = "1.4.1"
 # ///
 
 """OrcaSlicer 2.5+ plugin for Anycubic Cloud (all Anycubic Cloud FDM printers)."""
@@ -1511,7 +1511,7 @@ _PAGE_HTML = """<!DOCTYPE html>
 
     <div id="banner" class="banner"></div>
     <div id="updateBanner" class="update-banner">
-      <a id="updateBannerLink" href="https://cloud.orcaslicer.com/app/plugins/plugin-hub/33add895-117e-47ea-a4b1-b0d2650b5e0c" target="_blank" rel="noopener noreferrer" style="color:inherit; text-decoration:none; display:flex; align-items:center; gap:10px; flex:1; cursor:pointer;">
+      <a id="updateBannerLink" href="https://cloud.orcaslicer.com/app/plugins/plugin-hub/33add895-117e-47ea-a4b1-b0d2650b5e0c" onclick="openUpdatePage(); return false;" style="color:inherit; text-decoration:none; display:flex; align-items:center; gap:10px; flex:1; cursor:pointer;">
         <span id="updateBannerText"></span>
         <span style="padding:2px 8px; border-radius:999px; font-size:11px; font-weight:600; background:rgba(0,184,148,0.22); border:1px solid rgba(0,184,148,0.5); color:#7ef0d6; white-space:nowrap;" data-i18n="update_open_hub">What's new ↗</span>
       </a>
@@ -1743,6 +1743,7 @@ _PAGE_HTML = """<!DOCTYPE html>
                   <div class="row" style="margin-top:8px; gap:8px;">
                     <input id="tlDirInput" type="text" data-i18n-placeholder="tl_dir_ph" placeholder="Output folder (default: data/timelapses)" />
                     <button class="secondary sm" data-i18n="btn_browse" onclick="send({action:'browse_timelapse_dir'})">Browse...</button>
+                    <button class="secondary sm" data-i18n="btn_open_folder" onclick="send({action:'open_timelapse_dir'})">📂 Open</button>
                     <button class="secondary sm" data-i18n="btn_copy_path" onclick="copyTimelapseDir()">📋 Copy path</button>
                     <button class="secondary sm" data-i18n="btn_save" onclick="saveTimelapseDir()">Save</button>
                   </div>
@@ -2260,6 +2261,7 @@ _PAGE_HTML = """<!DOCTYPE html>
       preset_name_ph: 'Name (e.g. ASA)',
       btn_add: 'Add',
       btn_copy_path: '📋 Copy path',
+      btn_open_folder: '📂 Open',
       path_copied: 'Folder path copied to clipboard.',
       maint_title: 'Maintenance Reminders',
       maint_name_ph: 'New reminder (e.g. Belt Check)',
@@ -2515,6 +2517,7 @@ _PAGE_HTML = """<!DOCTYPE html>
       preset_name_ph: 'Название (напр. ASA)',
       btn_add: 'Добавить',
       btn_copy_path: '📋 Копировать путь',
+      btn_open_folder: '📂 Открыть',
       path_copied: 'Путь к папке скопирован в буфер обмена.',
       maint_title: 'Напоминания о ТО',
       maint_name_ph: 'Новое напоминание (напр. Ремни)',
@@ -2643,6 +2646,9 @@ _PAGE_HTML = """<!DOCTYPE html>
     _updateBannerDismissed = (_lastState && _lastState.update_available) || '1';
     const el = document.getElementById('updateBanner');
     if (el) el.classList.remove('show');
+  }
+  function openUpdatePage() {
+    send({action: 'open_update_page'});
   }
   function saveCheckUpdates() {
     const chk = document.getElementById('chkCheckUpdates');
@@ -5527,6 +5533,9 @@ def _decode_validated_image(data_b64: str) -> bytes:
 _UPDATE_CHECK_URL = (
     "https://raw.githubusercontent.com/cathome1/OrcaCubic/main/orcacubic/__init__.py"
 )
+_ORCACLOUD_PLUGIN_URL = (
+    "https://cloud.orcaslicer.com/app/plugins/plugin-hub/33add895-117e-47ea-a4b1-b0d2650b5e0c"
+)
 _UPDATE_CHECK_INTERVAL_SEC = 6 * 3600
 
 
@@ -6596,6 +6605,35 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
                     cfg,
                 ),
             )
+            return
+
+        if action == "open_timelapse_dir":
+            cfg = load_config(path=_CONFIG_FILE)
+            target_dir = (
+                Path(cfg.timelapse_dir).expanduser()
+                if cfg.timelapse_dir
+                else _TIMELAPSE_DIR
+            )
+            try:
+                if not target_dir.exists():
+                    target_dir.mkdir(parents=True, exist_ok=True)
+                webbrowser.open(target_dir.resolve().as_uri())
+            except Exception as exc:
+                self._emit_state(
+                    cfg=cfg,
+                    error=self._tr(
+                        f"Failed to open folder: {exc}",
+                        f"Не удалось открыть папку: {exc}",
+                        cfg,
+                    ),
+                )
+            return
+
+        if action == "open_update_page":
+            try:
+                webbrowser.open(_ORCACLOUD_PLUGIN_URL)
+            except Exception:
+                pass
             return
 
         if action == "set_check_updates":
