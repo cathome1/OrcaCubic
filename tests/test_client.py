@@ -1177,6 +1177,140 @@ class TestSSLContextAudit(unittest.TestCase):
         self.assertEqual(patch_nonzero["current_layer"], 14)
         self.assertEqual(patch_nonzero["total_layers"], 120)
 
+    def test_v130_config_preheat_maintenance_and_masked_notifications(self) -> None:
+        import orcacubic
+
+        self.assertEqual(orcacubic.__version__, "1.3.0")
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.json"
+            cfg = OrcaCubicConfig(
+                token="secret_token_abcdef1234",
+                preheat_presets=[
+                    {"name": "  A_Very_Long_Preset_Name_12345  ", "nozzle": 400, "bed": 150},
+                    {"name": "", "nozzle": 200, "bed": 60},  # dropped
+                    {"name": "TPU", "nozzle": -5, "bed": -10},
+                ],
+                maintenance_items=[
+                    {"id": "lubricate", "name": "Axis Lubrication", "interval_h": 0, "last_reset_h": -5.0},
+                    {"id": "custom_1", "name": "Belt Tension", "interval_h": 200, "last_reset_h": 42.5},
+                ],
+                notify_telegram_token="123456:ABC-SECRET-TELEGRAM-TOKEN",
+                notify_telegram_chat_id="987654321",
+                notify_discord_webhook="https://discord.com/api/webhooks/111/SUPERSECRETWEBHOOK",
+                notify_browser=True,
+                notify_on_finish=True,
+                notify_on_pause=False,
+                notify_on_error=True,
+            )
+            save_config(cfg, path=cfg_path)
+            loaded = load_config(path=cfg_path)
+
+            self.assertEqual(len(loaded.preheat_presets), 2)
+            self.assertEqual(len(loaded.preheat_presets[0]["name"]), 20)
+            self.assertEqual(loaded.preheat_presets[0]["nozzle"], 320)
+            self.assertEqual(loaded.preheat_presets[0]["bed"], 120)
+            self.assertEqual(loaded.preheat_presets[1]["nozzle"], 0)
+            self.assertEqual(loaded.preheat_presets[1]["bed"], 0)
+
+            self.assertEqual(len(loaded.maintenance_items), 2)
+            self.assertGreaterEqual(loaded.maintenance_items[0]["interval_h"], 1)
+            self.assertEqual(loaded.maintenance_items[0]["last_reset_h"], 0.0)
+            self.assertEqual(loaded.maintenance_items[1]["last_reset_h"], 42.5)
+
+            san = loaded.sanitized_dict()
+            self.assertTrue(san["has_telegram_token"])
+            self.assertTrue(san["has_discord_webhook"])
+            self.assertEqual(san["notify_telegram_chat_id"], "987654321")
+            self.assertTrue(san["notify_browser"])
+            self.assertFalse(san["notify_on_pause"])
+            san_json = json.dumps(san)
+            self.assertNotIn("ABC-SECRET-TELEGRAM-TOKEN", san_json)
+            self.assertNotIn("SUPERSECRETWEBHOOK", san_json)
+
+    def test_v130_notifications_dispatch_and_validation(self) -> None:
+        from orcacubic.notifications import (
+            dispatch_print_notification,
+            send_discord,
+            send_telegram,
+        )
+
+        # Reject non-Discord webhook URLs without making any network call
+        ok, msg = send_discord("https://evil.example/api/webhooks/1/2", "hello")
+        self.assertFalse(ok)
+        self.assertIn("Invalid Discord webhook URL", msg)
+
+        seen_requests: list[tuple[str, dict]] = []
+
+        def fake_urlopen(req, timeout=8.0, context=None):
+            seen_requests.append((req.full_url, json.loads(req.data.decode("utf-8"))))
+            return _FakeHTTPResponse({"ok": True}, status=200)
+
+        cfg = OrcaCubicConfig(
+            notify_telegram_token="111:TG_TOK",
+            notify_telegram_chat_id="222",
+            notify_discord_webhook="https://discord.com/api/webhooks/111/abc",
+            notify_on_finish=True,
+            notify_on_pause=False,
+            notify_on_error=True,
+        )
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            # Paused disabled -> no dispatches
+            self.assertEqual(dispatch_print_notification(cfg, "pause", "Kobra S1"), [])
+            self.assertEqual(len(seen_requests), 0)
+
+            # Finish enabled -> sends both Telegram and Discord
+            results = dispatch_print_notification(
+                cfg, "finish", "Kobra S1", filename="benchy.gcode", duration_str="42m"
+            )
+            self.assertEqual(len(results), 2)
+            self.assertTrue(all(r[1] for r in results))
+            self.assertIn("api.telegram.org/bot111:TG_TOK/sendMessage", seen_requests[0][0])
+            self.assertEqual(seen_requests[0][1]["chat_id"], "222")
+            self.assertIn("benchy.gcode", seen_requests[0][1]["text"])
+            self.assertEqual(seen_requests[1][0], "https://discord.com/api/webhooks/111/abc")
+            self.assertIn("Kobra S1", seen_requests[1][1]["content"])
+
+            # Direct Telegram call
+            ok_tg, _ = send_telegram("111:TG_TOK", "222", "direct test")
+            self.assertTrue(ok_tg)
+
+    def test_v130_ace_set_slot_and_multi_printer_mqtt_targets(self) -> None:
+        from orcacubic.mqtt_client import AnycubicMqttClient
+
+        client = AnycubicCloudClient(token="tok_12345678901234567890")
+        sent: list[dict] = []
+
+        def fake_urlopen(req, timeout=30, context=None):
+            sent.append(json.loads(req.data.decode("utf-8")))
+            return _FakeHTTPResponse({"code": 1, "data": {}})
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            client.set_ace_slot(287246, box_id=0, slot_id=2, material_type="PETG", color_rgb=[300, -5, 128])
+
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0]["order_id"], 1211)
+        self.assertEqual(sent[0]["printer_id"], 287246)
+        self.assertEqual(sent[0]["project_id"], 0)
+        self.assertEqual(
+            sent[0]["data"],
+            {
+                "multi_color_box": [
+                    {
+                        "id": 0,
+                        "slots": [{"index": 2, "type": "PETG", "color": [255, 0, 128]}],
+                    }
+                ]
+            },
+        )
+
+        # Multi-printer MQTT target deduplication & dynamic set_printers()
+        watcher = AnycubicMqttClient(on_telemetry=lambda pid, patch: None)
+        watcher.set_printers([(101, "20021", "key1"), (101, "20021", "key1"), (102, "20025", "key2")])
+        self.assertEqual(watcher.subscribed_printer_ids, [101, 102])
+        watcher.set_printers([(102, "20025", "key2"), (103, "20026", "key3")])
+        self.assertEqual(watcher.subscribed_printer_ids, [102, 103])
+
 
 if __name__ == "__main__":
     unittest.main()

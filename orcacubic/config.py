@@ -6,7 +6,81 @@ import json
 import os
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
+
+DEFAULT_PREHEAT_PRESETS: List[Dict[str, Any]] = [
+    {"name": "PLA", "nozzle": 200, "bed": 60},
+    {"name": "PETG", "nozzle": 235, "bed": 75},
+    {"name": "ABS", "nozzle": 250, "bed": 100},
+]
+
+DEFAULT_MAINTENANCE_ITEMS: List[Dict[str, Any]] = [
+    {"id": "lubricate", "name": "Axis Lubrication", "interval_h": 100, "last_reset_h": 0.0},
+    {"id": "nozzle", "name": "Nozzle Check", "interval_h": 250, "last_reset_h": 0.0},
+]
+
+
+def validate_preheat_presets(raw: Any) -> List[Dict[str, Any]]:
+    """Validate and clamp custom preheat presets (max 12, nozzle 0..320, bed 0..120)."""
+    if not isinstance(raw, list):
+        return [dict(p) for p in DEFAULT_PREHEAT_PRESETS]
+    cleaned: List[Dict[str, Any]] = []
+    for item in raw:
+        if len(cleaned) >= 12:
+            break
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()[:20]
+        if not name:
+            continue
+        try:
+            nozzle = max(0, min(320, int(float(item.get("nozzle", 0)))))
+        except (ValueError, TypeError):
+            nozzle = 0
+        try:
+            bed = max(0, min(120, int(float(item.get("bed", 0)))))
+        except (ValueError, TypeError):
+            bed = 0
+        cleaned.append({"name": name, "nozzle": nozzle, "bed": bed})
+    return cleaned
+
+
+def validate_maintenance_items(raw: Any) -> List[Dict[str, Any]]:
+    """Validate maintenance reminder items (max 10, interval_h >= 1, last_reset_h >= 0)."""
+    if not isinstance(raw, list):
+        return [dict(m) for m in DEFAULT_MAINTENANCE_ITEMS]
+    cleaned: List[Dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for idx, item in enumerate(raw):
+        if len(cleaned) >= 10:
+            break
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()[:40]
+        if not name:
+            continue
+        raw_id = str(item.get("id") or "").strip()[:32]
+        item_id = raw_id if raw_id and raw_id not in seen_ids else f"maint_{idx + 1}"
+        while item_id in seen_ids:
+            item_id = f"{item_id}_x"
+        seen_ids.add(item_id)
+        try:
+            interval_h = max(1, int(float(item.get("interval_h", 100))))
+        except (ValueError, TypeError):
+            interval_h = 100
+        try:
+            last_reset_h = max(0.0, round(float(item.get("last_reset_h", 0.0)), 2))
+        except (ValueError, TypeError):
+            last_reset_h = 0.0
+        cleaned.append(
+            {
+                "id": item_id,
+                "name": name,
+                "interval_h": interval_h,
+                "last_reset_h": last_reset_h,
+            }
+        )
+    return cleaned
 
 def _default_config_path() -> Path:
     override = os.environ.get("ORCACUBIC_CONFIG_PATH", "").strip()
@@ -51,9 +125,22 @@ class OrcaCubicConfig:
     ace_auto_map: bool = True
     check_updates: bool = True
     sound_on_finish: bool = True
+    preheat_presets: List[Dict[str, Any]] = field(
+        default_factory=lambda: [dict(p) for p in DEFAULT_PREHEAT_PRESETS]
+    )
+    notify_telegram_token: str = ""
+    notify_telegram_chat_id: str = ""
+    notify_discord_webhook: str = ""
+    notify_browser: bool = False
+    notify_on_finish: bool = True
+    notify_on_pause: bool = True
+    notify_on_error: bool = True
+    maintenance_items: List[Dict[str, Any]] = field(
+        default_factory=lambda: [dict(m) for m in DEFAULT_MAINTENANCE_ITEMS]
+    )
 
     def sanitized_dict(self) -> dict:
-        """Return config dict safe for UI/logging (never exposes full token)."""
+        """Return config dict safe for UI/logging (never exposes full token/secrets)."""
         return {
             "has_token": bool(self.token),
             "token_preview": mask_token(self.token),
@@ -75,6 +162,17 @@ class OrcaCubicConfig:
             "ace_auto_map": self.ace_auto_map,
             "check_updates": self.check_updates,
             "sound_on_finish": self.sound_on_finish,
+            "preheat_presets": validate_preheat_presets(self.preheat_presets),
+            "has_telegram_token": bool(self.notify_telegram_token),
+            "telegram_token_preview": mask_token(self.notify_telegram_token),
+            "notify_telegram_chat_id": self.notify_telegram_chat_id,
+            "has_discord_webhook": bool(self.notify_discord_webhook),
+            "discord_webhook_preview": mask_token(self.notify_discord_webhook),
+            "notify_browser": self.notify_browser,
+            "notify_on_finish": self.notify_on_finish,
+            "notify_on_pause": self.notify_on_pause,
+            "notify_on_error": self.notify_on_error,
+            "maintenance_items": validate_maintenance_items(self.maintenance_items),
         }
 
 
@@ -119,6 +217,17 @@ def load_config(path: Path = DEFAULT_CONFIG_PATH) -> OrcaCubicConfig:
             cfg.ace_auto_map = bool(raw.get("ace_auto_map", True))
             cfg.sound_on_finish = bool(raw.get("sound_on_finish", True))
             cfg.check_updates = bool(raw.get("check_updates", True))
+            if "preheat_presets" in raw:
+                cfg.preheat_presets = validate_preheat_presets(raw.get("preheat_presets"))
+            cfg.notify_telegram_token = str(raw.get("notify_telegram_token", "") or "").strip()
+            cfg.notify_telegram_chat_id = str(raw.get("notify_telegram_chat_id", "") or "").strip()
+            cfg.notify_discord_webhook = str(raw.get("notify_discord_webhook", "") or "").strip()
+            cfg.notify_browser = bool(raw.get("notify_browser", False))
+            cfg.notify_on_finish = bool(raw.get("notify_on_finish", True))
+            cfg.notify_on_pause = bool(raw.get("notify_on_pause", True))
+            cfg.notify_on_error = bool(raw.get("notify_on_error", True))
+            if "maintenance_items" in raw:
+                cfg.maintenance_items = validate_maintenance_items(raw.get("maintenance_items"))
         except (OSError, ValueError, TypeError):
             pass
 
@@ -131,6 +240,8 @@ def load_config(path: Path = DEFAULT_CONFIG_PATH) -> OrcaCubicConfig:
 
 def save_config(cfg: OrcaCubicConfig, path: Path = DEFAULT_CONFIG_PATH) -> None:
     """Persist config with restrictive file permissions (0600)."""
+    cfg.preheat_presets = validate_preheat_presets(cfg.preheat_presets)
+    cfg.maintenance_items = validate_maintenance_items(cfg.maintenance_items)
     if not path.parent.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(asdict(cfg), ensure_ascii=False, indent=2)

@@ -444,8 +444,20 @@ class AnycubicMqttWatcher:
     def is_connected(self) -> bool:
         return self._connected.is_set()
 
+    @property
+    def subscribed_printer_ids(self) -> List[int]:
+        with self._lock:
+            return [pid for pid, _mt, _key in self._targets]
+
     def wait_connected(self, timeout: float = 3.0) -> bool:
         return self._connected.wait(timeout=timeout)
+
+    def set_printers(self, targets: List[Tuple[int, str, str]]) -> None:
+        """Update subscribed printer targets over the existing single MQTT connection."""
+        with self._lock:
+            token = self._token
+            email = self._email
+        self.configure(token=token, email=email, targets=targets)
 
     def configure(
         self,
@@ -453,22 +465,29 @@ class AnycubicMqttWatcher:
         email: str,
         targets: List[Tuple[int, str, str]],
     ) -> None:
+        deduped: List[Tuple[int, str, str]] = []
+        seen_keys: set[Tuple[int, str, str]] = set()
+        for item in targets:
+            t = (int(item[0]), str(item[1] or "").strip(), str(item[2] or "").strip())
+            if t[1] and t[2] and t not in seen_keys:
+                seen_keys.add(t)
+                deduped.append(t)
         with self._lock:
             changed = (
                 token != self._token
                 or email != self._email
-                or sorted(targets) != sorted(self._targets)
+                or sorted(deduped) != sorted(self._targets)
             )
             self._token = token
             self._email = email
-            self._targets = list(targets)
+            self._targets = deduped
             sock = self._sock if changed else None
         if sock is not None:
             try:
                 sock.close()
             except OSError:
                 pass
-        if token and targets and (self._thread is None or not self._thread.is_alive()):
+        if token and deduped and (self._thread is None or not self._thread.is_alive()):
             self._stop.clear()
             self._thread = threading.Thread(target=self._run, daemon=True)
             self._thread.start()
@@ -602,3 +621,6 @@ class AnycubicMqttWatcher:
             if not self._stop.is_set():
                 self._stop.wait(backoff)
                 backoff = min(60.0, backoff * 2.0)
+
+
+AnycubicMqttClient = AnycubicMqttWatcher

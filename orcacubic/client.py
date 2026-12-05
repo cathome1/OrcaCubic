@@ -53,6 +53,7 @@ ORDER_ID_LIST_LOCAL = 103
 ORDER_ID_DELETE_LOCAL = 104
 ORDER_ID_ACE_GET_INFO = 1206
 ORDER_ID_ACE_DRY = 1207
+ORDER_ID_ACE_SET_SLOT = 1211
 ORDER_ID_SET_TEMPERATURE = 1216
 ORDER_ID_SET_FAN_SPEED = 1221
 ORDER_ID_LIGHT_QUERY = 1232
@@ -1528,6 +1529,41 @@ class AnycubicCloudClient:
                                 "duration": 0,
                                 "remain_time": None,
                             },
+                        }
+                    ]
+                },
+            },
+        )
+
+    def set_ace_slot(
+        self,
+        printer_id: int,
+        box_id: int,
+        slot_id: int,
+        material_type: str,
+        color_rgb: List[int],
+    ) -> Dict[str, Any]:
+        """Update material type and RGB color for an ACE Pro slot (order_id=1211)."""
+        mat = str(material_type or "PLA").strip() or "PLA"
+        rgb = _normalize_rgb(color_rgb)
+        return self._request_json(
+            "POST",
+            EP_SEND_ORDER,
+            body={
+                "order_id": ORDER_ID_ACE_SET_SLOT,
+                "printer_id": int(printer_id),
+                "project_id": 0,
+                "data": {
+                    "multi_color_box": [
+                        {
+                            "id": max(0, int(box_id)),
+                            "slots": [
+                                {
+                                    "color": rgb,
+                                    "index": max(0, min(3, int(slot_id))),
+                                    "type": mat,
+                                }
+                            ],
                         }
                     ]
                 },
