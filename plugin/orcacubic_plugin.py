@@ -4826,6 +4826,14 @@ def _decode_validated_video(data_b64: str, ext: str) -> bytes:
     return raw
 
 
+def _decode_validated_png(data_b64: str) -> bytes:
+    """Decode base64-encoded camera snapshot and verify PNG magic header."""
+    raw = base64.b64decode(data_b64, validate=True)
+    if len(raw) < 16 or not raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ValueError("Invalid PNG image header.")
+    return raw
+
+
 _UPDATE_CHECK_URL = (
     "https://raw.githubusercontent.com/cathome1/OrcaCubic/main/orcacubic/__init__.py"
 )
@@ -5950,9 +5958,7 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
                 else _TIMELAPSE_DIR
             )
             try:
-                png_bytes = base64.b64decode(b64, validate=True)
-                if len(png_bytes) < 16 or not png_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
-                    raise ValueError("Invalid PNG image header.")
+                png_bytes = _decode_validated_png(b64)
                 if not target_dir.exists():
                     target_dir.mkdir(parents=True, exist_ok=True)
                 ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
