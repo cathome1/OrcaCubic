@@ -1582,7 +1582,7 @@ class OrcaCubicTelegramBot:
             }
             raw_json = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
             frag = base64.urlsafe_b64encode(raw_json).decode("ascii").rstrip("=")
-            live_url = f"{_LIVE_WEBAPP_URL}#{frag}"
+            live_url = f"{_LIVE_WEBAPP_URL}#oc={frag}"
             kb = {
                 "inline_keyboard": [
                     [{"text": self._t("btn_live_open", lang), "web_app": {"url": live_url}}],

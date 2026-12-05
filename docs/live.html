@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
 <title>OrcaCubic Live</title>
-<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script async src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
   :root {
     --bg: #0f1318;
@@ -207,7 +207,13 @@
   }
 
   function decodeHash() {
-    const h = (window.location.hash || '').replace(/^#/, '').trim();
+    const rawHash = (window.location.hash || '').replace(/^#/, '').trim();
+    if (!rawHash) return null;
+    let h = rawHash;
+    // Telegram WebApp may append &tgWebAppData=... to the hash fragment
+    const m = rawHash.match(/(?:^|&)oc=([^&]+)/);
+    if (m) h = m[1];
+    else h = rawHash.split('&')[0];
     if (!h) return null;
     try {
       const b64 = h.replace(/-/g, '+').replace(/_/g, '/');
