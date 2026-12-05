@@ -77,6 +77,7 @@ TG_I18N: Dict[str, Dict[str, str]] = {
         "btn_snap": "📸 Снимок",
         "btn_live": "🔴 Live (30 FPS)",
         "btn_live_open": "🔴 Открыть Live (30 FPS)",
+        "btn_live_ref": "🔄 Обновить Live",
         "btn_clip": "🎬 Клип 8с",
         "cam_title": "📷 <b>Камера — {name}</b>\nВыберите режим просмотра:",
         "live_starting": "🔴 Подготавливаю 30 FPS Live-поток...",
@@ -212,6 +213,7 @@ TG_I18N: Dict[str, Dict[str, str]] = {
         "btn_snap": "📸 Snapshot",
         "btn_live": "🔴 Live (30 FPS)",
         "btn_live_open": "🔴 Open Live (30 FPS)",
+        "btn_live_ref": "🔄 Refresh Live",
         "btn_clip": "🎬 8s Clip",
         "cam_title": "📷 <b>Camera — {name}</b>\nChoose viewing mode:",
         "live_starting": "🔴 Preparing 30 FPS Live stream...",
@@ -1556,7 +1558,9 @@ class OrcaCubicTelegramBot:
             prog=prog,
         )
 
-    def _start_live_stream(self, token: str, chat_id: str, cfg: OrcaCubicConfig) -> None:
+    def _start_live_stream(
+        self, token: str, chat_id: str, cfg: OrcaCubicConfig, edit_msg_id: int = 0
+    ) -> None:
         lang = self._lang(cfg)
         client = self._client(cfg)
         p, _ = self._active_printer(cfg)
@@ -1587,17 +1591,17 @@ class OrcaCubicTelegramBot:
                 "inline_keyboard": [
                     [{"text": self._t("btn_live_open", lang), "web_app": {"url": live_url}}],
                     [
+                        {"text": self._t("btn_live_ref", lang), "callback_data": "act:live_ref"},
                         {"text": self._t("btn_snap", lang), "callback_data": "act:snap"},
                         {"text": self._t("btn_clip", lang), "callback_data": "act:clip"},
                     ],
                 ]
             }
-            send_telegram_message(
-                token,
-                chat_id,
-                self._t("live_ready", lang, name=_esc(p.get("name"))),
-                reply_markup=kb,
-            )
+            txt = self._t("live_ready", lang, name=_esc(p.get("name")))
+            if edit_msg_id:
+                edit_telegram_message(token, chat_id, edit_msg_id, txt, reply_markup=kb)
+            else:
+                send_telegram_message(token, chat_id, txt, reply_markup=kb)
         except AnycubicError as exc:
             send_telegram_message(token, chat_id, self._t("err_prefix", lang, err=_esc(str(exc))))
         except Exception as exc:
@@ -1768,7 +1772,11 @@ class OrcaCubicTelegramBot:
             return
         if data == "act:live":
             answer_telegram_callback(token, cb_id, self._t("live_starting", lang))
-            self._start_live_stream(token, chat_id, cfg)
+            self._start_live_stream(token, chat_id, cfg, edit_msg_id=0)
+            return
+        if data == "act:live_ref":
+            answer_telegram_callback(token, cb_id, self._t("live_starting", lang))
+            self._start_live_stream(token, chat_id, cfg, edit_msg_id=msg_id)
             return
         if data == "act:clip":
             answer_telegram_callback(token, cb_id, self._t("clip_wait", lang))
