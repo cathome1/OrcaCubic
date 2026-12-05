@@ -1,6 +1,6 @@
 """OrcaCubic — Native Anycubic Cloud plugin for OrcaSlicer 2.5+ (macOS / Windows / Linux)."""
 
-__version__ = "1.0.2"
+__version__ = "1.1.0"
 
 # When imported as a wheel entry package inside OrcaSlicer 2.5+, register the plugin automatically.
 try:

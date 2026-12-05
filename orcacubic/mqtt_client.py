@@ -154,6 +154,51 @@ def _read_packet(sock: socket.socket) -> Tuple[int, bytes]:
     return first, payload
 
 
+def _normalize_box_id(val: Any) -> Any:
+    try:
+        return int(val)
+    except (ValueError, TypeError):
+        return val
+
+
+def merge_multi_color_box(
+    existing: List[Dict[str, Any]], updates: List[Dict[str, Any]]
+) -> List[Dict[str, Any]]:
+    """Merge partial MQTT multiColorBox updates into an existing box list by box id."""
+    merged: List[Dict[str, Any]] = []
+    for box in existing:
+        if isinstance(box, dict):
+            copy = dict(box)
+            if isinstance(copy.get("drying_status"), dict):
+                copy["drying_status"] = dict(copy["drying_status"])
+            merged.append(copy)
+
+    for upd in updates:
+        if not isinstance(upd, dict):
+            continue
+        upd_id = _normalize_box_id(upd.get("id", 0))
+        target: Optional[Dict[str, Any]] = None
+        for box in merged:
+            if _normalize_box_id(box.get("id", 0)) == upd_id:
+                target = box
+                break
+        if target is None:
+            new_box = dict(upd)
+            if isinstance(new_box.get("drying_status"), dict):
+                new_box["drying_status"] = dict(new_box["drying_status"])
+            merged.append(new_box)
+        else:
+            for k, v in upd.items():
+                if k == "drying_status" and isinstance(v, dict):
+                    cur_ds = target.get("drying_status")
+                    merged_ds = dict(cur_ds) if isinstance(cur_ds, dict) else {}
+                    merged_ds.update(v)
+                    target["drying_status"] = merged_ds
+                elif v is not None:
+                    target[k] = v
+    return merged
+
+
 def parse_mqtt_telemetry(payload_dict: Dict[str, Any]) -> Dict[str, Any]:
     """Extract normalized telemetry patch fields from an Anycubic Cloud MQTT JSON event."""
     patch: Dict[str, Any] = {}
@@ -183,7 +228,31 @@ def parse_mqtt_telemetry(payload_dict: Dict[str, Any]) -> Dict[str, Any]:
             except (ValueError, TypeError):
                 pass
 
+    curr_chamber_raw = temp_obj.get("curr_chamber_temp")
+    if curr_chamber_raw is None or curr_chamber_raw == "":
+        curr_chamber_raw = temp_obj.get("curr_box_temp")
+    if curr_chamber_raw is not None and curr_chamber_raw != "":
+        try:
+            cv = float(curr_chamber_raw)
+            # Unsensored printers (e.g. Kobra S1 non-Max) report 0; treat <= 0 as no sensor.
+            if cv > 0:
+                patch["chamber_temp"] = cv
+        except (ValueError, TypeError):
+            pass
+
+    target_chamber_raw = temp_obj.get("target_chamber_temp")
+    if target_chamber_raw is None or target_chamber_raw == "":
+        target_chamber_raw = temp_obj.get("target_box_temp")
+    if target_chamber_raw is not None and target_chamber_raw != "":
+        try:
+            tv_ch = float(target_chamber_raw)
+            if tv_ch > 0 or "chamber_temp" in patch:
+                patch["target_chamber_temp"] = tv_ch
+        except (ValueError, TypeError):
+            pass
+
     msg_type = str(payload_dict.get("type") or "").lower().strip()
+    action_str = str(payload_dict.get("action") or "").lower().strip()
     state_str = str(payload_dict.get("state") or data.get("state") or "").lower().strip()
     if msg_type in ("print", "status", "info", ""):
         if state_str in ("free", "idle", "finished", "stop", "stopped"):
@@ -202,6 +271,69 @@ def parse_mqtt_telemetry(payload_dict: Dict[str, Any]) -> Dict[str, Any]:
                 patch["fan_speed_pct"] = fv
         except (ValueError, TypeError):
             pass
+
+    if data.get("aux_fan_speed_pct") is not None and data.get("aux_fan_speed_pct") != "":
+        try:
+            afv = int(float(data["aux_fan_speed_pct"]))
+            if 0 <= afv <= 100:
+                patch["aux_fan_pct"] = afv
+        except (ValueError, TypeError):
+            pass
+
+    for box_fan_key in ("box_fan_level", "chamber_fan_speed_pct"):
+        bf_raw = data.get(box_fan_key)
+        if bf_raw is not None and bf_raw != "":
+            try:
+                bfv = int(float(bf_raw))
+                if 0 <= bfv <= 100:
+                    patch["chamber_fan_pct"] = bfv
+                    break
+            except (ValueError, TypeError):
+                pass
+
+    if msg_type == "light" and state_str not in ("fail", "failed", "error"):
+        light_entry: Optional[Dict[str, Any]] = None
+        lights = data.get("lights")
+        if isinstance(lights, list):
+            valid_lights = [x for x in lights if isinstance(x, dict) and "status" in x]
+            if valid_lights:
+                light_entry = next(
+                    (x for x in valid_lights if x.get("type") == 2),
+                    valid_lights[0],
+                )
+        elif "status" in data:
+            light_entry = data
+        if light_entry is not None:
+            try:
+                patch["light_on"] = bool(int(float(light_entry["status"])))
+                patch["has_light"] = True
+            except (ValueError, TypeError):
+                pass
+            if light_entry.get("type") is not None:
+                try:
+                    patch["light_type"] = int(light_entry["type"])
+                except (ValueError, TypeError):
+                    pass
+
+    if msg_type == "multicolorbox" and state_str not in ("fail", "failed", "error"):
+        raw_mcb = data.get("multi_color_box")
+        boxes: List[Dict[str, Any]] = []
+        if isinstance(raw_mcb, list):
+            boxes = [dict(b) for b in raw_mcb if isinstance(b, dict)]
+        elif isinstance(raw_mcb, dict):
+            boxes = [dict(raw_mcb)]
+
+        if action_str == "getinfo" and boxes:
+            patch["multi_color_box"] = boxes
+        elif action_str in ("autoupdatedrystatus", "setdry", "setinfo", "refresh") and boxes:
+            patch["multi_color_box_updates"] = boxes
+        elif action_str == "autoupdateinfo":
+            if boxes:
+                patch["multi_color_box_updates"] = boxes
+            elif data.get("id") is not None and "loaded_slot" in data:
+                patch["multi_color_box_updates"] = [
+                    {"id": data["id"], "loaded_slot": data["loaded_slot"]}
+                ]
 
     if data.get("progress") is not None:
         try:
@@ -233,7 +365,10 @@ def parse_mqtt_telemetry(payload_dict: Dict[str, Any]) -> Dict[str, Any]:
             pass
     fname = data.get("filename") or data.get("gcode_name")
     if isinstance(fname, str) and fname.strip():
-        patch["current_file"] = fname.strip()
+        fn = fname.strip()
+        if not fn.lower().endswith(".gcode"):
+            fn = f"{fn}.gcode"
+        patch["current_file"] = fn
 
     if patch:
         patch["online"] = True

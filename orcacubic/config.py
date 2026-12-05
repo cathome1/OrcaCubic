@@ -42,6 +42,12 @@ class OrcaCubicConfig:
     timelapse_dir: str = ""
     timelapse_auto: bool = False
     language: str = "auto"  # "auto" | "en" | "ru"
+    task_auto_leveling: bool = False
+    task_ai_detect: bool = False
+    task_flow_calibration: bool = False
+    task_vibration_comp: bool = False
+    task_camera_timelapse: bool = False
+    ace_auto_map: bool = True
 
     def sanitized_dict(self) -> dict:
         """Return config dict safe for UI/logging (never exposes full token)."""
@@ -58,6 +64,12 @@ class OrcaCubicConfig:
             "timelapse_dir": self.timelapse_dir,
             "timelapse_auto": self.timelapse_auto,
             "language": self.language,
+            "task_auto_leveling": self.task_auto_leveling,
+            "task_ai_detect": self.task_ai_detect,
+            "task_flow_calibration": self.task_flow_calibration,
+            "task_vibration_comp": self.task_vibration_comp,
+            "task_camera_timelapse": self.task_camera_timelapse,
+            "ace_auto_map": self.ace_auto_map,
         }
 
 
@@ -93,6 +105,12 @@ def load_config(path: Path = DEFAULT_CONFIG_PATH) -> OrcaCubicConfig:
             cfg.timelapse_auto = bool(raw.get("timelapse_auto", False))
             lang = str(raw.get("language", "auto") or "auto").lower()
             cfg.language = lang if lang in ("auto", "en", "ru") else "auto"
+            cfg.task_auto_leveling = bool(raw.get("task_auto_leveling", False))
+            cfg.task_ai_detect = bool(raw.get("task_ai_detect", False))
+            cfg.task_flow_calibration = bool(raw.get("task_flow_calibration", False))
+            cfg.task_vibration_comp = bool(raw.get("task_vibration_comp", False))
+            cfg.task_camera_timelapse = bool(raw.get("task_camera_timelapse", False))
+            cfg.ace_auto_map = bool(raw.get("ace_auto_map", True))
         except (OSError, ValueError, TypeError):
             pass
 

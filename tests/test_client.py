@@ -876,6 +876,194 @@ class TestSSLContextAudit(unittest.TestCase):
         self.assertEqual(sent[5]["data"]["filetype"], 2)
         self.assertEqual(sent[5]["data"]["filepath"], "/tools")
 
+    def test_multi_printer_fields_and_kobra2_pro_safety(self) -> None:
+        from orcacubic.client import _normalize_printer
+
+        # Kobra 2 Pro: unsensored chamber (0), no light func IDs, no ACE
+        k2p = _normalize_printer(
+            {
+                "id": 1001,
+                "name": "Kobra 2 Pro",
+                "device_status": 1,
+                "is_printing": 1,
+                "type_function_ids": [2, 22],
+                "curr_chamber_temp": 0,
+                "target_chamber_temp": 0,
+            }
+        )
+        self.assertIsNone(k2p.chamber_temp)
+        self.assertIsNone(k2p.target_chamber_temp)
+        self.assertIsNone(k2p.light_on)
+        self.assertFalse(k2p.has_light)
+        self.assertIsNone(k2p.aux_fan_pct)
+        self.assertIsNone(k2p.chamber_fan_pct)
+
+        # Kobra S1 Max: chamber temp > 0, box light (41), aux/box fans
+        s1 = _normalize_printer(
+            {
+                "id": 1002,
+                "name": "Kobra S1 Max",
+                "device_status": 1,
+                "is_printing": 1,
+                "type_function_ids": [36, 37, 38, 39, 41, 2006],
+                "curr_chamber_temp": 42.5,
+                "target_chamber_temp": 50,
+                "lights": [{"type": 2, "status": 1, "brightness": 100}],
+                "aux_fan_speed_pct": 60,
+                "box_fan_level": 40,
+            }
+        )
+        self.assertEqual(s1.chamber_temp, 42.5)
+        self.assertEqual(s1.target_chamber_temp, 50.0)
+        self.assertTrue(s1.light_on)
+        self.assertEqual(s1.light_type, 2)
+        self.assertTrue(s1.has_light)
+        self.assertEqual(s1.aux_fan_pct, 60)
+        self.assertEqual(s1.chamber_fan_pct, 40)
+        d = s1.to_dict()
+        self.assertEqual(d["chamber_temp"], 42.5)
+        self.assertEqual(d["target_chamber_temp"], 50.0)
+        self.assertTrue(d["light_on"])
+        self.assertEqual(d["light_type"], 2)
+        self.assertTrue(d["has_light"])
+        self.assertEqual(d["aux_fan_pct"], 60)
+        self.assertEqual(d["chamber_fan_pct"], 40)
+
+    def test_ace_drying_light_and_aux_chamber_fan_orders(self) -> None:
+        client = AnycubicCloudClient(token="tok_12345678901234567890")
+        sent: list[dict] = []
+
+        def fake_urlopen(req, timeout=30, context=None):
+            sent.append(json.loads(req.data.decode("utf-8")))
+            return _FakeHTTPResponse({"code": 1, "data": {}})
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            client.start_ace_drying(287246, temp=65, duration_min=240, box_id=0, model_id=40001)
+            client.stop_ace_drying(287246, box_id=1)
+            client.query_light(287246)
+            client.set_light(287246, on=True, light_type=2)
+            client.set_light(287246, on=False, light_type=2)
+            client.set_aux_fan_speed(287246, 75)
+            client.set_chamber_fan_speed(287246, 50)
+
+        # ACE Pro model_id 40001 clamps 65 -> 55
+        self.assertEqual(sent[0]["order_id"], 1207)
+        self.assertEqual(sent[0]["project_id"], 0)
+        self.assertEqual(
+            sent[0]["data"]["multi_color_box"][0]["drying_status"],
+            {"status": 1, "target_temp": 55, "duration": 240, "remain_time": None},
+        )
+        # Stop drying
+        self.assertEqual(sent[1]["order_id"], 1207)
+        self.assertEqual(sent[1]["data"]["multi_color_box"][0]["id"], 1)
+        self.assertEqual(sent[1]["data"]["multi_color_box"][0]["drying_status"]["status"], 0)
+        # Query light: string order_id, no project_id, no data
+        self.assertEqual(sent[2], {"order_id": "1232", "printer_id": 287246})
+        # Set light ON / OFF: string order_id, no project_id
+        self.assertEqual(sent[3]["order_id"], "1233")
+        self.assertNotIn("project_id", sent[3])
+        self.assertEqual(sent[3]["data"], {"type": 2, "status": 1, "brightness": 100})
+        self.assertEqual(sent[4]["data"], {"type": 2, "status": 0, "brightness": 0})
+        # Aux & chamber fans: string order_id "1221", no project_id
+        self.assertEqual(sent[5], {"order_id": "1221", "printer_id": 287246, "data": {"aux_fan_speed_pct": 75}})
+        self.assertEqual(sent[6], {"order_id": "1221", "printer_id": 287246, "data": {"box_fan_level": 50}})
+
+    def test_start_print_task_settings_and_ams_box_mapping(self) -> None:
+        from orcacubic.client import build_ams_box_mapping
+
+        paint_info = [
+            {"paint_index": 0, "material_type": "PLA", "paint_color": [250, 10, 10]},
+            {"paint_index": 1, "material_type": "PETG", "paint_color": [0, 0, 255]},
+        ]
+        mcb = [
+            {
+                "id": 0,
+                "slots": [
+                    {"index": 0, "type": "", "color": [0, 0, 0], "status": 0},
+                    {"index": 1, "type": "PLA", "color": [255, 0, 0], "status": 5},
+                    {"index": 2, "type": "PLA", "color": [0, 255, 0], "status": 5},
+                ],
+            },
+            {
+                "id": 1,
+                "slots": [
+                    {"index": 0, "type": "PETG", "color": [10, 10, 240], "status": 5},
+                ],
+            },
+        ]
+        mapping = build_ams_box_mapping(paint_info, mcb)
+        self.assertEqual(len(mapping), 2)
+        self.assertEqual(mapping[0]["paint_index"], 0)
+        self.assertEqual(mapping[0]["ams_index"], 1)
+        self.assertEqual(mapping[0]["ams_color"], [255, 0, 0])
+        self.assertEqual(mapping[1]["paint_index"], 1)
+        self.assertEqual(mapping[1]["ams_index"], 4)  # box_id=1 * 4 + slot 0
+        self.assertEqual(build_ams_box_mapping(paint_info, []), [])
+
+        client = AnycubicCloudClient(token="tok_12345678901234567890")
+        sent: list[dict] = []
+
+        def fake_urlopen(req, timeout=30, context=None):
+            sent.append(json.loads(req.data.decode("utf-8")))
+            return _FakeHTTPResponse({"code": 1, "data": {}})
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            client.start_print(
+                printer_id=287246,
+                file_id=555,
+                ams_box_mapping=mapping,
+                task_settings={
+                    "auto_leveling": True,
+                    "ai_detect": True,
+                    "flow_calibration": False,
+                    "vibration_compensation": True,
+                    "camera_timelapse": True,
+                },
+            )
+
+        self.assertEqual(
+            sent[0]["data"]["task_settings"],
+            {
+                "ai_detect": 1,
+                "camera_timelapse": 1,
+                "auto_leveling": 1,
+                "vibration_compensation": 1,
+                "flow_calibration": 0,
+            },
+        )
+        self.assertEqual(sent[0]["ams_info"], {"use_ams": True, "ams_box_mapping": mapping})
+
+    def test_config_persists_task_settings_and_ace_auto_map(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.json"
+            cfg = OrcaCubicConfig(
+                token="secret_token_abcdef1234",
+                task_auto_leveling=True,
+                task_ai_detect=True,
+                task_flow_calibration=True,
+                task_vibration_comp=True,
+                task_camera_timelapse=True,
+                ace_auto_map=False,
+            )
+            save_config(cfg, path=cfg_path)
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("ANYCUBIC_TOKEN", None)
+                loaded = load_config(path=cfg_path)
+
+            self.assertTrue(loaded.task_auto_leveling)
+            self.assertTrue(loaded.task_ai_detect)
+            self.assertTrue(loaded.task_flow_calibration)
+            self.assertTrue(loaded.task_vibration_comp)
+            self.assertTrue(loaded.task_camera_timelapse)
+            self.assertFalse(loaded.ace_auto_map)
+            san = loaded.sanitized_dict()
+            self.assertTrue(san["task_auto_leveling"])
+            self.assertTrue(san["task_ai_detect"])
+            self.assertTrue(san["task_flow_calibration"])
+            self.assertTrue(san["task_vibration_comp"])
+            self.assertTrue(san["task_camera_timelapse"])
+            self.assertFalse(san["ace_auto_map"])
+
 
 if __name__ == "__main__":
     unittest.main()

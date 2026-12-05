@@ -51,8 +51,21 @@ ORDER_ID_LIST_UDISK = 101
 ORDER_ID_DELETE_UDISK = 102
 ORDER_ID_LIST_LOCAL = 103
 ORDER_ID_DELETE_LOCAL = 104
+ORDER_ID_ACE_GET_INFO = 1206
+ORDER_ID_ACE_DRY = 1207
 ORDER_ID_SET_TEMPERATURE = 1216
 ORDER_ID_SET_FAN_SPEED = 1221
+ORDER_ID_LIGHT_QUERY = 1232
+ORDER_ID_LIGHT_CONTROL = 1233
+
+# Anycubic Cloud printer type_function_ids capability flags
+TYPE_FUNC_AI_DETECTION = 36
+TYPE_FUNC_AUTO_LEVELER = 37
+TYPE_FUNC_VIBRATION_COMPENSATION = 38
+TYPE_FUNC_TIME_LAPSE = 39
+TYPE_FUNC_VIDEO_LIGHT = 40
+TYPE_FUNC_BOX_LIGHT = 41
+TYPE_FUNC_MULTI_COLOR_BOX = 2006
 
 # HTTP / API codes that indicate expired or invalid session token
 AUTH_ERROR_CODES = {401, 403, 10001, 10002, 10003, 20001}
@@ -85,6 +98,13 @@ class PrinterSummary:
     img_url: str = ""
     type_function_ids: List[int] = field(default_factory=list)
     multi_color_box: List[Dict[str, Any]] = field(default_factory=list)
+    chamber_temp: Optional[float] = None
+    target_chamber_temp: Optional[float] = None
+    light_on: Optional[bool] = None
+    light_type: Optional[int] = None
+    has_light: bool = False
+    aux_fan_pct: Optional[int] = None
+    chamber_fan_pct: Optional[int] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -113,6 +133,13 @@ class PrinterSummary:
             "img_url": self.img_url,
             "type_function_ids": list(self.type_function_ids),
             "multi_color_box": list(self.multi_color_box),
+            "chamber_temp": self.chamber_temp,
+            "target_chamber_temp": self.target_chamber_temp,
+            "light_on": self.light_on,
+            "light_type": self.light_type,
+            "has_light": self.has_light,
+            "aux_fan_pct": self.aux_fan_pct,
+            "chamber_fan_pct": self.chamber_fan_pct,
         }
 
 
@@ -144,6 +171,102 @@ def _to_int(val: Any, default: int = 0) -> int:
         return int(float(val))
     except (ValueError, TypeError):
         return default
+
+
+def _to_opt_int(val: Any) -> Optional[int]:
+    if val is None or val == "" or isinstance(val, bool):
+        return None
+    try:
+        return int(float(val))
+    except (ValueError, TypeError):
+        return None
+
+
+def _normalize_rgb(raw: Any) -> List[int]:
+    if isinstance(raw, (list, tuple)) and len(raw) >= 3:
+        try:
+            return [max(0, min(255, int(raw[0]))), max(0, min(255, int(raw[1]))), max(0, min(255, int(raw[2])))]
+        except (ValueError, TypeError):
+            pass
+    return [0, 0, 0]
+
+
+def build_ams_box_mapping(
+    paint_info: List[Dict[str, Any]],
+    multi_color_box: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Auto-match G-code paint_info filament entries to loaded ACE Pro slots."""
+    if not paint_info or not multi_color_box:
+        return []
+
+    ace_slots: List[Dict[str, Any]] = []
+    for box_idx, box in enumerate(multi_color_box):
+        if not isinstance(box, dict):
+            continue
+        box_id = _to_int(box.get("id"), box_idx)
+        slots = box.get("slots")
+        if not isinstance(slots, list):
+            continue
+        for s_idx, slot in enumerate(slots):
+            if not isinstance(slot, dict):
+                continue
+            mat_raw = str(slot.get("type") or "").strip()
+            slot_status = slot.get("status")
+            if slot_status == 0 or not mat_raw:
+                continue
+            slot_index = _to_int(slot.get("index"), s_idx)
+            ace_slots.append(
+                {
+                    "ams_index": box_id * 4 + slot_index,
+                    "mat": mat_raw.upper(),
+                    "color": _normalize_rgb(slot.get("color")),
+                }
+            )
+
+    if not ace_slots:
+        return []
+
+    used_ams_indices: set[int] = set()
+    mappings: List[Dict[str, Any]] = []
+    for entry in paint_info:
+        if not isinstance(entry, dict):
+            continue
+        paint_index = _to_int(entry.get("paint_index"), 0)
+        p_mat = str(entry.get("material_type") or "PLA").strip() or "PLA"
+        p_mat_u = p_mat.upper()
+        p_color = _normalize_rgb(entry.get("paint_color"))
+        filament_used = float(entry.get("filament_used") or 0.0)
+
+        def _score(slot_item: Dict[str, Any]) -> tuple[int, int, int, int]:
+            s_mat = slot_item["mat"]
+            if s_mat == p_mat_u:
+                mat_rank = 0
+            elif p_mat_u in s_mat or s_mat in p_mat_u:
+                mat_rank = 1
+            else:
+                mat_rank = 2
+            reused_rank = 1 if slot_item["ams_index"] in used_ams_indices else 0
+            sc = slot_item["color"]
+            dist = (
+                (sc[0] - p_color[0]) ** 2
+                + (sc[1] - p_color[1]) ** 2
+                + (sc[2] - p_color[2]) ** 2
+            )
+            return (mat_rank, reused_rank, dist, slot_item["ams_index"])
+
+        best = min(ace_slots, key=_score)
+        used_ams_indices.add(best["ams_index"])
+        mappings.append(
+            {
+                "paint_index": paint_index,
+                "ams_index": best["ams_index"],
+                "material_type": p_mat,
+                "paint_color": p_color,
+                "ams_color": list(best["color"]),
+                "filament_used": filament_used,
+            }
+        )
+    return mappings
 
 
 def _to_float(val: Any) -> Optional[float]:
@@ -195,7 +318,9 @@ def _normalize_printer(raw: Dict[str, Any]) -> PrinterSummary:
             except ValueError:
                 pass
         progress = _to_int(project.get("progress"), 0)
-        current_file = str(project.get("gcode_name") or project.get("name") or "")
+        current_file = str(project.get("gcode_name") or project.get("name") or "").strip()
+        if current_file and not current_file.lower().endswith(".gcode"):
+            current_file = f"{current_file}.gcode"
         remaining_time_min = _to_int(
             project.get("remain_time")
             or project.get("remaining_time")
@@ -315,6 +440,52 @@ def _normalize_printer(raw: Dict[str, Any]) -> PrinterSummary:
     elif isinstance(raw_mcb, dict) and raw_mcb:
         multi_color_box.append(raw_mcb)
 
+    raw_chamber = _to_float(
+        raw.get("curr_chamber_temp")
+        or raw.get("curr_box_temp")
+        or param.get("curr_chamber_temp")
+        or param.get("curr_box_temp")
+        or proj_settings.get("curr_chamber_temp")
+    )
+    chamber_temp = raw_chamber if (raw_chamber is not None and raw_chamber > 0.0) else None
+    raw_target_chamber = _to_float(
+        raw.get("target_chamber_temp")
+        or param.get("target_chamber_temp")
+        or proj_settings.get("target_chamber_temp")
+    )
+    target_chamber_temp = (
+        raw_target_chamber
+        if (raw_target_chamber is not None and raw_target_chamber > 0.0)
+        else None
+    )
+
+    light_on: Optional[bool] = None
+    light_type: Optional[int] = None
+    raw_lights = raw.get("lights")
+    if isinstance(raw_lights, list) and raw_lights and isinstance(raw_lights[0], dict):
+        first_light = raw_lights[0]
+        if first_light.get("status") is not None:
+            light_on = bool(_to_int(first_light.get("status"), 0))
+        light_type = _to_opt_int(first_light.get("type"))
+    if light_type is None and TYPE_FUNC_BOX_LIGHT in type_function_ids:
+        light_type = 2
+    has_light = (
+        (TYPE_FUNC_VIDEO_LIGHT in type_function_ids)
+        or (TYPE_FUNC_BOX_LIGHT in type_function_ids)
+        or (light_on is not None)
+    )
+
+    aux_fan_pct = _to_opt_int(
+        raw.get("aux_fan_speed_pct")
+        if raw.get("aux_fan_speed_pct") is not None
+        else param.get("aux_fan_speed_pct")
+    )
+    chamber_fan_pct = _to_opt_int(
+        raw.get("box_fan_level")
+        if raw.get("box_fan_level") is not None
+        else param.get("box_fan_level")
+    )
+
     return PrinterSummary(
         printer_id=pid,
         name=name,
@@ -341,6 +512,13 @@ def _normalize_printer(raw: Dict[str, Any]) -> PrinterSummary:
         img_url=str(raw.get("img") or "").strip(),
         type_function_ids=type_function_ids,
         multi_color_box=multi_color_box,
+        chamber_temp=chamber_temp,
+        target_chamber_temp=target_chamber_temp,
+        light_on=light_on,
+        light_type=light_type,
+        has_light=has_light,
+        aux_fan_pct=aux_fan_pct,
+        chamber_fan_pct=chamber_fan_pct,
     )
 
 
@@ -575,6 +753,27 @@ class AnycubicCloudClient:
                     live.type_function_ids = list(p.type_function_ids)
                 if not live.multi_color_box and p.multi_color_box:
                     live.multi_color_box = list(p.multi_color_box)
+                if live.chamber_temp is None and p.chamber_temp is not None:
+                    live.chamber_temp = p.chamber_temp
+                if live.target_chamber_temp is None and p.target_chamber_temp is not None:
+                    live.target_chamber_temp = p.target_chamber_temp
+                if live.light_on is None and p.light_on is not None:
+                    live.light_on = p.light_on
+                if live.light_type is None and p.light_type is not None:
+                    live.light_type = p.light_type
+                if live.light_type is None and TYPE_FUNC_BOX_LIGHT in live.type_function_ids:
+                    live.light_type = 2
+                live.has_light = (
+                    live.has_light
+                    or p.has_light
+                    or (TYPE_FUNC_VIDEO_LIGHT in live.type_function_ids)
+                    or (TYPE_FUNC_BOX_LIGHT in live.type_function_ids)
+                    or (live.light_on is not None)
+                )
+                if live.aux_fan_pct is None and p.aux_fan_pct is not None:
+                    live.aux_fan_pct = p.aux_fan_pct
+                if live.chamber_fan_pct is None and p.chamber_fan_pct is not None:
+                    live.chamber_fan_pct = p.chamber_fan_pct
                 enriched.append(live)
             except AnycubicError:
                 enriched.append(p)
@@ -707,8 +906,22 @@ class AnycubicCloudClient:
         is_delete_file: bool = False,
         camera_timelapse: bool = False,
         ams_box_mapping: Optional[List[Dict[str, Any]]] = None,
+        task_settings: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Start printing an already-uploaded cloud file on any Anycubic Cloud FDM printer."""
+        ts: Dict[str, int] = {
+            "ai_detect": 0,
+            "camera_timelapse": int(bool(camera_timelapse)),
+        }
+        if isinstance(task_settings, dict):
+            if "ai_detect" in task_settings and task_settings["ai_detect"] is not None:
+                ts["ai_detect"] = int(bool(task_settings["ai_detect"]))
+            if "camera_timelapse" in task_settings and task_settings["camera_timelapse"] is not None:
+                ts["camera_timelapse"] = int(bool(task_settings["camera_timelapse"]))
+            for opt_key in ("auto_leveling", "vibration_compensation", "flow_calibration"):
+                if opt_key in task_settings and task_settings[opt_key] is not None:
+                    ts[opt_key] = int(bool(task_settings[opt_key]))
+
         order_data: Dict[str, Any] = {
             "filetype": 0,
             "file_key": "",
@@ -722,19 +935,20 @@ class AnycubicCloudClient:
             "slice_param": None,
             "slice_size": None,
             "template_id": 0,
-            "task_settings": {
-                "ai_detect": 0,
-                "camera_timelapse": int(bool(camera_timelapse)),
-            },
+            "task_settings": ts,
         }
+        ams_info: Optional[Dict[str, Any]] = None
         if ams_box_mapping:
-            order_data["ams_box_mapping"] = ams_box_mapping
+            ams_info = {
+                "use_ams": True,
+                "ams_box_mapping": list(ams_box_mapping),
+            }
         payload = {
             "order_id": ORDER_ID_START_PRINT,
             "printer_id": int(printer_id),
             "project_id": 0,
             "data": order_data,
-            "ams_info": None,
+            "ams_info": ams_info,
             "settings": None,
         }
         return self._request_json("POST", EP_SEND_ORDER, body=payload)
@@ -1057,6 +1271,137 @@ class AnycubicCloudClient:
             },
         )
 
+    def set_aux_fan_speed(
+        self,
+        printer_id: int,
+        fan_speed_pct: int,
+    ) -> Dict[str, Any]:
+        """Set auxiliary cooling fan speed directly (0..100%, Kobra S1 / S1 Max)."""
+        pct = max(0, min(100, int(fan_speed_pct)))
+        return self._request_json(
+            "POST",
+            EP_SEND_ORDER,
+            body={
+                "order_id": str(ORDER_ID_SET_FAN_SPEED),
+                "printer_id": int(printer_id),
+                "data": {"aux_fan_speed_pct": pct},
+            },
+        )
+
+    def set_chamber_fan_speed(
+        self,
+        printer_id: int,
+        fan_speed_pct: int,
+    ) -> Dict[str, Any]:
+        """Set chamber/box exhaust fan speed directly (0..100%, Kobra S1 / S1 Max)."""
+        pct = max(0, min(100, int(fan_speed_pct)))
+        return self._request_json(
+            "POST",
+            EP_SEND_ORDER,
+            body={
+                "order_id": str(ORDER_ID_SET_FAN_SPEED),
+                "printer_id": int(printer_id),
+                "data": {"box_fan_level": pct},
+            },
+        )
+
+    def start_ace_drying(
+        self,
+        printer_id: int,
+        temp: int,
+        duration_min: int,
+        box_id: int = 0,
+        model_id: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Start filament drying on an ACE Pro / ACE 2 Pro unit (order_id=1207)."""
+        max_temp = 55 if model_id == 40001 else 70
+        target_temp = max(25, min(max_temp, int(temp)))
+        duration = max(1, int(duration_min))
+        return self._request_json(
+            "POST",
+            EP_SEND_ORDER,
+            body={
+                "order_id": ORDER_ID_ACE_DRY,
+                "printer_id": int(printer_id),
+                "project_id": 0,
+                "data": {
+                    "multi_color_box": [
+                        {
+                            "id": int(box_id),
+                            "drying_status": {
+                                "status": 1,
+                                "target_temp": target_temp,
+                                "duration": duration,
+                                "remain_time": None,
+                            },
+                        }
+                    ]
+                },
+            },
+        )
+
+    def stop_ace_drying(
+        self,
+        printer_id: int,
+        box_id: int = 0,
+    ) -> Dict[str, Any]:
+        """Stop filament drying on an ACE Pro / ACE 2 Pro unit (order_id=1207)."""
+        return self._request_json(
+            "POST",
+            EP_SEND_ORDER,
+            body={
+                "order_id": ORDER_ID_ACE_DRY,
+                "printer_id": int(printer_id),
+                "project_id": 0,
+                "data": {
+                    "multi_color_box": [
+                        {
+                            "id": int(box_id),
+                            "drying_status": {
+                                "status": 0,
+                                "target_temp": 40,
+                                "duration": 0,
+                                "remain_time": None,
+                            },
+                        }
+                    ]
+                },
+            },
+        )
+
+    def query_light(self, printer_id: int) -> Dict[str, Any]:
+        """Query printer LED light state (reply arrives over MQTT type='light')."""
+        return self._request_json(
+            "POST",
+            EP_SEND_ORDER,
+            body={
+                "order_id": str(ORDER_ID_LIGHT_QUERY),
+                "printer_id": int(printer_id),
+            },
+        )
+
+    def set_light(
+        self,
+        printer_id: int,
+        on: bool,
+        light_type: int = 2,
+    ) -> Dict[str, Any]:
+        """Toggle printer/chamber LED light (string order_id='1233', omits project_id)."""
+        is_on = bool(on)
+        return self._request_json(
+            "POST",
+            EP_SEND_ORDER,
+            body={
+                "order_id": str(ORDER_ID_LIGHT_CONTROL),
+                "printer_id": int(printer_id),
+                "data": {
+                    "type": int(light_type),
+                    "status": 1 if is_on else 0,
+                    "brightness": 100 if is_on else 0,
+                },
+            },
+        )
+
     def request_printer_files(
         self,
         printer_id: int,
@@ -1155,6 +1500,7 @@ class AnycubicCloudClient:
         progress_cb: Optional[ProgressCallback] = None,
         cancel_cb: Optional[CancelCallback] = None,
         is_delete_file: Optional[bool] = None,
+        task_settings: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Upload G-code and optionally start printing immediately."""
         delete_after = True if is_delete_file is None else bool(is_delete_file)
@@ -1182,6 +1528,7 @@ class AnycubicCloudClient:
                         is_delete_file=delete_after,
                         camera_timelapse=camera_timelapse,
                         ams_box_mapping=ams_box_mapping,
+                        task_settings=task_settings,
                     )
                     result["started"] = True
                     last_err = None

@@ -7,7 +7,7 @@
 # name = "OrcaCubic (Anycubic Cloud)"
 # description = "Remote printing, live dashboard, WebRTC camera & timelapses for Anycubic Cloud FDM printers"
 # author = "cathome1"
-# version = "1.0.2"
+# version = "1.1.0"
 # ///
 
 """OrcaSlicer 2.5+ plugin for Anycubic Cloud (all Anycubic Cloud FDM printers)."""
@@ -58,7 +58,7 @@ import orca  # type: ignore[import-not-found]
 from orcacubic import __version__
 from orcacubic.auth import AnycubicAuthError, AnycubicError, AnycubicTokenExpiredError
 from orcacubic.camera import close_camera_session, open_camera_session
-from orcacubic.client import AnycubicCloudClient, PrinterSummary
+from orcacubic.client import AnycubicCloudClient, PrinterSummary, build_ams_box_mapping
 from orcacubic.config import (
     OrcaCubicConfig,
     load_config,
@@ -72,7 +72,7 @@ from orcacubic.login_helper import (
     launch_login_window,
     pick_folder_dialog,
 )
-from orcacubic.mqtt_client import AnycubicMqttWatcher
+from orcacubic.mqtt_client import AnycubicMqttWatcher, merge_multi_color_box
 
 _DATA_DIR = _PLUGIN_ROOT / "data"
 _CONFIG_FILE = _DATA_DIR / "config.json"
@@ -738,15 +738,46 @@ class AnycubicPrinterAgent(orca.printer_agent.PrinterAgentBase):
             else:
                 should_start_print = (cfg.print_plate_action != "upload_only")
             record_timelapse = bool(getattr(params, "task_record_timelapse", False))
+            task_settings: Dict[str, Any] = {
+                "ai_detect": bool(cfg.task_ai_detect),
+                "camera_timelapse": bool(record_timelapse or cfg.task_camera_timelapse),
+            }
+            if cfg.task_auto_leveling:
+                task_settings["auto_leveling"] = True
+            if cfg.task_flow_calibration:
+                task_settings["flow_calibration"] = True
+            if cfg.task_vibration_comp:
+                task_settings["vibration_compensation"] = True
+            ams_box_mapping: Optional[List[Dict[str, Any]]] = None
+            if should_start_print and cfg.ace_auto_map and printer.multi_color_box:
+                try:
+                    with gcode_path.open("rb") as gfp:
+                        gfp.seek(0, os.SEEK_END)
+                        size = gfp.tell()
+                        gfp.seek(max(0, size - 8192))
+                        tail_txt = gfp.read().decode("utf-8", errors="replace")
+                    for line in reversed(tail_txt.splitlines()):
+                        if line.startswith("; paint_info ="):
+                            raw_pi = line.split("=", 1)[1].strip()
+                            pi = json.loads(raw_pi)
+                            if isinstance(pi, list):
+                                mapped = build_ams_box_mapping(pi, printer.multi_color_box)
+                                if mapped:
+                                    ams_box_mapping = mapped
+                            break
+                except Exception:
+                    ams_box_mapping = None
             res = client.upload_and_print(
                 printer_id=printer.printer_id,
                 file_path=gcode_path,
                 remote_name=remote_name,
                 start_print=should_start_print,
-                camera_timelapse=record_timelapse,
+                camera_timelapse=bool(record_timelapse or cfg.task_camera_timelapse),
+                ams_box_mapping=ams_box_mapping,
                 progress_cb=report,
                 cancel_cb=is_cancelled,
                 is_delete_file=not cfg.keep_file_on_print,
+                task_settings=task_settings,
             )
             print(
                 f"[OrcaCubic] Job finished: printer={printer.printer_id} file_id={res.get('file_id')} "
@@ -1460,6 +1491,7 @@ _PAGE_HTML = """<!DOCTYPE html>
                 <div class="stat-box"><div class="stat-label" data-i18n="stat_remain">Remaining / ETA</div><div class="stat-val" id="statRemain">—</div></div>
                 <div class="stat-box"><div class="stat-label" data-i18n="stat_nozzle">Nozzle</div><div class="stat-val" id="statNozzle">—</div></div>
                 <div class="stat-box"><div class="stat-label" data-i18n="stat_bed">Bed</div><div class="stat-val" id="statBed">—</div></div>
+                <div class="stat-box" id="statChamberBox" style="display:none;"><div class="stat-label" data-i18n="stat_chamber">Chamber</div><div class="stat-val" id="statChamber">—</div></div>
               </div>
             </div>
 
@@ -1503,6 +1535,20 @@ _PAGE_HTML = """<!DOCTYPE html>
                   <button class="secondary sm" data-i18n="btn_set" onclick="setFanSpeed()">Set</button>
                   <button class="secondary sm" onclick="setFanSpeed(0)">0%</button>
                 </div>
+                <div class="thermal-row" id="rowAuxFan" style="display:none;">
+                  <span class="thermal-label" data-i18n="ctrl_aux_fan">Aux Fan %</span>
+                  <input id="ctrlAuxFan" class="thermal-input" type="number" min="0" max="100" step="10" value="0" />
+                  <span class="thermal-unit">%</span>
+                  <button class="secondary sm" data-i18n="btn_set" onclick="setAuxFanSpeed()">Set</button>
+                  <button class="secondary sm" onclick="setAuxFanSpeed(0)">0%</button>
+                </div>
+                <div class="thermal-row" id="rowChamberFan" style="display:none;">
+                  <span class="thermal-label" data-i18n="ctrl_chamber_fan">Chamber Fan %</span>
+                  <input id="ctrlChamberFan" class="thermal-input" type="number" min="0" max="100" step="10" value="0" />
+                  <span class="thermal-unit">%</span>
+                  <button class="secondary sm" data-i18n="btn_set" onclick="setChamberFanSpeed()">Set</button>
+                  <button class="secondary sm" onclick="setChamberFanSpeed(0)">0%</button>
+                </div>
               </div>
             </div>
 
@@ -1512,6 +1558,25 @@ _PAGE_HTML = """<!DOCTYPE html>
                 <span id="aceDryingBadge" class="sub tabular" style="font-size:12px;"></span>
               </div>
               <div id="aceSlotsGrid" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(110px, 1fr)); gap:8px;"></div>
+              <div id="aceDryControls" style="margin-top:12px; padding-top:12px; border-top:1px solid var(--border);">
+                <div class="row" style="justify-content:space-between; margin-bottom:8px;">
+                  <span class="sub" style="font-weight:600; color:var(--text);" data-i18n="ace_dry_title">Filament Drying</span>
+                  <div class="row" style="gap:6px;">
+                    <button class="secondary sm" onclick="setAceDryPreset(45, 240)">PLA 45°C</button>
+                    <button class="secondary sm" onclick="setAceDryPreset(55, 240)">PETG 55°C</button>
+                    <button class="secondary sm" onclick="setAceDryPreset(55, 360)">ABS 55°C</button>
+                  </div>
+                </div>
+                <div class="row" style="gap:8px;">
+                  <input id="aceDryTemp" class="thermal-input" type="number" min="35" max="55" step="1" value="45" style="width:68px;" />
+                  <span class="sub">°C</span>
+                  <input id="aceDryDur" class="thermal-input" type="number" min="30" max="1440" step="30" value="240" style="width:76px;" />
+                  <span class="sub" data-i18n="ace_dry_min">min</span>
+                  <span style="flex:1;"></span>
+                  <button id="btnAceDryStart" class="sm" data-i18n="ace_dry_start" onclick="startAceDry()">Start Dry</button>
+                  <button id="btnAceDryStop" class="danger sm" style="display:none;" data-i18n="ace_dry_stop" onclick="stopAceDry()">Stop Dry</button>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -1523,6 +1588,7 @@ _PAGE_HTML = """<!DOCTYPE html>
                   <div id="camStatus" class="sub" style="font-size:12px; margin-top:2px;"></div>
                 </div>
                 <div class="row">
+                  <button id="btnToggleLight" class="secondary sm" style="display:none;" data-i18n="btn_light_off" onclick="toggleLight()">💡 Light</button>
                   <button id="btnCamStart" class="sm" data-i18n="btn_cam_start" onclick="startCamera()">Start camera</button>
                   <button id="btnCamStop" class="secondary sm" data-i18n="btn_cam_stop" onclick="stopCamera()" style="display:none;">Stop camera</button>
                 </div>
@@ -1716,6 +1782,17 @@ _PAGE_HTML = """<!DOCTYPE html>
               <input id="chkKeepFileOnPrint" type="checkbox" style="width:auto; flex:none;" onchange="saveButtonActions()" />
               <span class="sub" style="color:var(--text);" data-i18n="chk_keep_file_on_print">Keep file on printer after printing</span>
             </label>
+            <div style="border-top:1px solid var(--border); padding-top:12px; margin-bottom:14px;">
+              <h3 style="margin:0 0 8px 0; font-size:13px;" data-i18n="task_opts_title">Print start options (Kobra 3 / S1 / X)</h3>
+              <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(190px, 1fr)); gap:6px 12px;">
+                <label class="row" style="gap:7px; cursor:pointer;"><input id="chkTaskAutoLevel" type="checkbox" style="width:auto; flex:none;" onchange="saveTaskSettings()" /><span class="sub" style="color:var(--text);" data-i18n="chk_task_auto_level">Auto bed leveling</span></label>
+                <label class="row" style="gap:7px; cursor:pointer;"><input id="chkTaskAiDetect" type="checkbox" style="width:auto; flex:none;" onchange="saveTaskSettings()" /><span class="sub" style="color:var(--text);" data-i18n="chk_task_ai_detect">AI spaghetti detection</span></label>
+                <label class="row" style="gap:7px; cursor:pointer;"><input id="chkTaskFlowCalib" type="checkbox" style="width:auto; flex:none;" onchange="saveTaskSettings()" /><span class="sub" style="color:var(--text);" data-i18n="chk_task_flow_calib">Flow calibration</span></label>
+                <label class="row" style="gap:7px; cursor:pointer;"><input id="chkTaskVibComp" type="checkbox" style="width:auto; flex:none;" onchange="saveTaskSettings()" /><span class="sub" style="color:var(--text);" data-i18n="chk_task_vib_comp">Vibration compensation</span></label>
+                <label class="row" style="gap:7px; cursor:pointer;"><input id="chkTaskTimelapse" type="checkbox" style="width:auto; flex:none;" onchange="saveTaskSettings()" /><span class="sub" style="color:var(--text);" data-i18n="chk_task_timelapse">Printer timelapse</span></label>
+                <label class="row" style="gap:7px; cursor:pointer;"><input id="chkAceAutoMap" type="checkbox" style="width:auto; flex:none;" onchange="saveTaskSettings()" /><span class="sub" style="color:var(--text);" data-i18n="chk_ace_auto_map">Auto-map ACE Pro slots</span></label>
+              </div>
+            </div>
             <p class="sub" id="modeHint" style="line-height:1.6;"></p>
           </div>
         </div>
@@ -1917,7 +1994,23 @@ _PAGE_HTML = """<!DOCTYPE html>
       account_title: 'Anycubic Cloud Account',
       settings_title: 'Settings & Usage',
       settings_lang_label: 'Interface language',
-      not_signed_in_short: 'Not signed in'
+      not_signed_in_short: 'Not signed in',
+      stat_chamber: 'Chamber',
+      ctrl_aux_fan: 'Aux Fan %',
+      ctrl_chamber_fan: 'Chamber Fan %',
+      btn_light_on: '💡 Light: ON',
+      btn_light_off: '💡 Light: OFF',
+      ace_dry_title: 'Filament Drying',
+      ace_dry_start: 'Start Dry',
+      ace_dry_stop: 'Stop Dry',
+      ace_dry_min: 'min',
+      task_opts_title: 'Print start options (Kobra 3 / S1 / X)',
+      chk_task_auto_level: 'Auto bed leveling',
+      chk_task_ai_detect: 'AI spaghetti detection',
+      chk_task_flow_calib: 'Flow calibration',
+      chk_task_vib_comp: 'Vibration compensation',
+      chk_task_timelapse: 'Printer timelapse',
+      chk_ace_auto_map: 'Auto-map ACE Pro slots'
     },
     ru: {
       checking_status: 'Проверка состояния...',
@@ -2089,7 +2182,23 @@ _PAGE_HTML = """<!DOCTYPE html>
       account_title: 'Аккаунт Anycubic Cloud',
       settings_title: 'Настройки и справка',
       settings_lang_label: 'Язык интерфейса',
-      not_signed_in_short: 'Не авторизован'
+      not_signed_in_short: 'Не авторизован',
+      stat_chamber: 'Камера',
+      ctrl_aux_fan: 'Доп. обдув %',
+      ctrl_chamber_fan: 'Вытяжка %',
+      btn_light_on: '💡 Свет: ВКЛ',
+      btn_light_off: '💡 Свет: ВЫКЛ',
+      ace_dry_title: 'Сушка филамента',
+      ace_dry_start: 'Запустить сушку',
+      ace_dry_stop: 'Остановить сушку',
+      ace_dry_min: 'мин',
+      task_opts_title: 'Опции старта печати (Kobra 3 / S1 / X)',
+      chk_task_auto_level: 'Автокалибровка стола',
+      chk_task_ai_detect: 'AI-контроль печати',
+      chk_task_flow_calib: 'Калибровка потока',
+      chk_task_vib_comp: 'Компенсация вибраций',
+      chk_task_timelapse: 'Таймлапс на принтере',
+      chk_ace_auto_map: 'Авто-маппинг слотов ACE Pro'
     }
   };
   let _lang = (navigator.language || '').toLowerCase().startsWith('ru') ? 'ru' : 'en';
@@ -2321,6 +2430,54 @@ _PAGE_HTML = """<!DOCTYPE html>
     const val = Math.max(0, Math.min(100, raw));
     document.getElementById('ctrlFan').value = val;
     send({action: 'printer_control', cmd: 'set_fan', param: val});
+  }
+  function setAuxFanSpeed(overrideVal) {
+    const el = document.getElementById('ctrlAuxFan');
+    const raw = overrideVal !== undefined ? overrideVal : parseInt(el ? el.value : '', 10);
+    if (isNaN(raw)) return;
+    const val = Math.max(0, Math.min(100, raw));
+    if (el) el.value = val;
+    send({action: 'printer_control', cmd: 'set_aux_fan', param: val});
+  }
+  function setChamberFanSpeed(overrideVal) {
+    const el = document.getElementById('ctrlChamberFan');
+    const raw = overrideVal !== undefined ? overrideVal : parseInt(el ? el.value : '', 10);
+    if (isNaN(raw)) return;
+    const val = Math.max(0, Math.min(100, raw));
+    if (el) el.value = val;
+    send({action: 'printer_control', cmd: 'set_chamber_fan', param: val});
+  }
+  function toggleLight() {
+    send({action: 'toggle_light'});
+  }
+  function setAceDryPreset(temp, dur) {
+    const tEl = document.getElementById('aceDryTemp');
+    const dEl = document.getElementById('aceDryDur');
+    if (tEl) tEl.value = String(temp);
+    if (dEl) dEl.value = String(dur);
+  }
+  function startAceDry() {
+    const tVal = parseInt((document.getElementById('aceDryTemp') || {}).value, 10) || 45;
+    const dVal = parseInt((document.getElementById('aceDryDur') || {}).value, 10) || 240;
+    send({action: 'ace_dry_start', temp: Math.max(35, Math.min(55, tVal)), duration_min: Math.max(30, Math.min(1440, dVal)), box_id: 0});
+  }
+  function stopAceDry() {
+    send({action: 'ace_dry_stop', box_id: 0});
+  }
+  function saveTaskSettings() {
+    function chk(id, def) {
+      const el = document.getElementById(id);
+      return el ? !!el.checked : def;
+    }
+    send({
+      action: 'set_task_settings',
+      task_auto_leveling: chk('chkTaskAutoLevel', false),
+      task_ai_detect: chk('chkTaskAiDetect', false),
+      task_flow_calibration: chk('chkTaskFlowCalib', false),
+      task_vibration_comp: chk('chkTaskVibComp', false),
+      task_camera_timelapse: chk('chkTaskTimelapse', false),
+      ace_auto_map: chk('chkAceAutoMap', true)
+    });
   }
 
   let _camWs = null;
@@ -2919,6 +3076,43 @@ _PAGE_HTML = """<!DOCTYPE html>
     document.getElementById('statBed').textContent = bt !== null
       ? (tbt !== null ? (bt + ' / ' + tbt + ' °C') : (bt + ' °C'))
       : '—';
+    const chBox = document.getElementById('statChamberBox');
+    const chEl = document.getElementById('statChamber');
+    const ct = p.chamber_temp !== null && p.chamber_temp !== undefined && Number(p.chamber_temp) > 0 ? Math.round(p.chamber_temp) : null;
+    const tct = p.target_chamber_temp !== null && p.target_chamber_temp !== undefined && Number(p.target_chamber_temp) > 0 ? Math.round(p.target_chamber_temp) : null;
+    if (chBox && chEl) {
+      if (ct !== null) {
+        chBox.style.display = '';
+        chEl.textContent = tct !== null ? (ct + ' / ' + tct + ' °C') : (ct + ' °C');
+      } else {
+        chBox.style.display = 'none';
+      }
+    }
+    const rowAux = document.getElementById('rowAuxFan');
+    const inpAux = document.getElementById('ctrlAuxFan');
+    if (rowAux) {
+      const hasAux = p.aux_fan_pct !== null && p.aux_fan_pct !== undefined;
+      rowAux.style.display = hasAux ? '' : 'none';
+      if (hasAux && inpAux && document.activeElement !== inpAux) inpAux.value = String(Math.round(p.aux_fan_pct));
+    }
+    const rowChFan = document.getElementById('rowChamberFan');
+    const inpChFan = document.getElementById('ctrlChamberFan');
+    if (rowChFan) {
+      const hasChFan = p.chamber_fan_pct !== null && p.chamber_fan_pct !== undefined;
+      rowChFan.style.display = hasChFan ? '' : 'none';
+      if (hasChFan && inpChFan && document.activeElement !== inpChFan) inpChFan.value = String(Math.round(p.chamber_fan_pct));
+    }
+    const btnLight = document.getElementById('btnToggleLight');
+    if (btnLight) {
+      const showLight = !!p.has_light || (p.light_on !== null && p.light_on !== undefined);
+      btnLight.style.display = showLight ? '' : 'none';
+      if (showLight) {
+        const isOn = p.light_on === true;
+        btnLight.textContent = t(isOn ? 'btn_light_on' : 'btn_light_off');
+        btnLight.style.borderColor = isOn ? 'var(--accent)' : '';
+        btnLight.style.color = isOn ? 'var(--accent)' : '';
+      }
+    }
 
     const activeJob = p.status === 'printing' || p.status === 'paused';
     document.getElementById('btnPause').style.display = p.status === 'printing' ? '' : 'none';
@@ -3000,6 +3194,11 @@ _PAGE_HTML = """<!DOCTYPE html>
     });
     if (badge) badge.textContent = dryParts.join(' · ');
     grid.innerHTML = html.join('');
+    const isDrying = boxes.some(function(b) { return b && b.drying_status && Number(b.drying_status.status || 0) > 0; });
+    const btnDryStart = document.getElementById('btnAceDryStart');
+    const btnDryStop = document.getElementById('btnAceDryStop');
+    if (btnDryStart) btnDryStart.style.display = isDrying ? 'none' : '';
+    if (btnDryStop) btnDryStop.style.display = isDrying ? '' : 'none';
   }
   function saveManualToken() {
     const val = document.getElementById('manualToken').value.trim();
@@ -3114,6 +3313,20 @@ _PAGE_HTML = """<!DOCTYPE html>
     if (tlAutoEl && st.config) {
       _tlAutoEnabled = !!st.config.timelapse_auto;
       tlAutoEl.checked = _tlAutoEnabled;
+    }
+    if (st.config) {
+      const cfgChkMap = {
+        chkTaskAutoLevel: !!st.config.task_auto_leveling,
+        chkTaskAiDetect: !!st.config.task_ai_detect,
+        chkTaskFlowCalib: !!st.config.task_flow_calibration,
+        chkTaskVibComp: !!st.config.task_vibration_comp,
+        chkTaskTimelapse: !!st.config.task_camera_timelapse,
+        chkAceAutoMap: st.config.ace_auto_map !== false
+      };
+      Object.keys(cfgChkMap).forEach(function(id) {
+        const el = document.getElementById(id);
+        if (el) el.checked = cfgChkMap[id];
+      });
     }
     const authEl = document.getElementById('authStatus');
     const hasHelper = !!st.has_login_helper;
@@ -4154,16 +4367,34 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
         )
 
     def _on_mqtt_telemetry(self, printer_id: int, patch: Dict[str, Any]) -> None:
+        patch = dict(patch)
+        mcb_updates = patch.pop("multi_color_box_updates", None)
         live = self._mqtt_live.setdefault(printer_id, {})
-        for k in ("target_nozzle_temp", "target_bed_temp"):
+        for k in (
+            "target_nozzle_temp",
+            "target_bed_temp",
+            "chamber_temp",
+            "target_chamber_temp",
+            "light_on",
+            "light_type",
+            "has_light",
+            "aux_fan_pct",
+            "chamber_fan_pct",
+            "multi_color_box",
+        ):
             if k in patch:
                 live[k] = patch[k]
         if patch.get("status") == "idle":
-            self._mqtt_live.pop(printer_id, None)
+            live.pop("target_nozzle_temp", None)
+            live.pop("target_bed_temp", None)
         updated = False
         for item in self._printers:
             if item.get("printer_id") == printer_id:
                 item.update(patch)
+                if mcb_updates:
+                    merged_mcb = merge_multi_color_box(item.get("multi_color_box"), mcb_updates)
+                    item["multi_color_box"] = merged_mcb
+                    live["multi_color_box"] = merged_mcb
                 item["online"] = True
                 if item.get("status") == "offline":
                     item["status"] = "printing" if (item.get("progress") or 0) > 0 else "idle"
@@ -4255,12 +4486,21 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
             self._printers = [p.to_dict() for p in printers]
             for item in self._printers:
                 pid = item.get("printer_id")
+                cached_live = self._mqtt_live.get(pid)
+                if not cached_live:
+                    continue
                 if item.get("status") in ("idle", "offline"):
-                    self._mqtt_live.pop(pid, None)
-                elif pid in self._mqtt_live:
-                    for k, v in self._mqtt_live[pid].items():
-                        if item.get(k) is None:
+                    cached_live.pop("target_nozzle_temp", None)
+                    cached_live.pop("target_bed_temp", None)
+                for k, v in cached_live.items():
+                    if k == "multi_color_box":
+                        if not item.get("multi_color_box") and v:
                             item[k] = v
+                    elif k == "has_light":
+                        if v:
+                            item[k] = True
+                    elif item.get(k) is None:
+                        item[k] = v
             self._updated_at = datetime.datetime.now().strftime("%H:%M:%S")
             mqtt_targets = [
                 (p.printer_id, p.machine_type, p.printer_key)
@@ -4617,12 +4857,21 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
                     self._printers = [p.to_dict() for p in printers]
                     for item in self._printers:
                         pid = item.get("printer_id")
+                        cached_live = self._mqtt_live.get(pid)
+                        if not cached_live:
+                            continue
                         if item.get("status") in ("idle", "offline"):
-                            self._mqtt_live.pop(pid, None)
-                        elif pid in self._mqtt_live:
-                            for k, v in self._mqtt_live[pid].items():
-                                if item.get(k) is None:
+                            cached_live.pop("target_nozzle_temp", None)
+                            cached_live.pop("target_bed_temp", None)
+                        for k, v in cached_live.items():
+                            if k == "multi_color_box":
+                                if not item.get("multi_color_box") and v:
                                     item[k] = v
+                            elif k == "has_light":
+                                if v:
+                                    item[k] = True
+                            elif item.get(k) is None:
+                                item[k] = v
                     self._updated_at = datetime.datetime.now().strftime("%H:%M:%S")
                     self._emit_state(cfg=cfg)
                 except AnycubicError:
@@ -4643,6 +4892,8 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
                 "set_nozzle",
                 "set_bed",
                 "set_fan",
+                "set_aux_fan",
+                "set_chamber_fan",
             ):
                 return
             self._emit_state(
@@ -4693,6 +4944,14 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
                         else:
                             client.set_fan_speed(printer_id=pid, fan_speed_pct=pct)
                         msg = self._tr(f"Fan speed set to {pct}% on {printer.name}.", f"Обдув {pct}% отправлен на {printer.name}.", cfg)
+                    elif cmd == "set_aux_fan":
+                        pct = max(0, min(100, int(str(param))))
+                        client.set_aux_fan_speed(printer_id=pid, fan_speed_pct=pct)
+                        msg = self._tr(f"Aux fan set to {pct}% on {printer.name}.", f"Доп. обдув {pct}% отправлен на {printer.name}.", cfg)
+                    elif cmd == "set_chamber_fan":
+                        pct = max(0, min(100, int(str(param))))
+                        client.set_chamber_fan_speed(printer_id=pid, fan_speed_pct=pct)
+                        msg = self._tr(f"Chamber fan set to {pct}% on {printer.name}.", f"Вытяжка {pct}% отправлена на {printer.name}.", cfg)
                     else:
                         speed_mode = max(1, min(3, int(str(param))))
                         client.update_print_settings(
@@ -4895,6 +5154,115 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
                     cfg=cfg,
                     notice=self._tr(f"Selected printer: {pname}", f"Выбран принтер: {pname}", cfg),
                 )
+            return
+
+        if action == "ace_dry_start":
+            cfg = load_config(path=_CONFIG_FILE)
+            if not cfg.token:
+                return
+            temp = max(35, min(55, int(data.get("temp") or 45)))
+            dur = max(30, min(1440, int(data.get("duration_min") or 240)))
+            box_id = int(data.get("box_id") or 0)
+            self._emit_state(cfg=cfg, info=self._tr("Starting ACE Pro drying...", "Запуск сушки ACE Pro...", cfg))
+
+            def _do_dry_start() -> None:
+                try:
+                    client = AnycubicCloudClient(token=cfg.token)
+                    printer = _resolve_target_printer(client, cfg)
+                    model_id = None
+                    if printer.multi_color_box:
+                        for b in printer.multi_color_box:
+                            if int(b.get("id") or 0) == box_id and b.get("model_id") is not None:
+                                model_id = int(b["model_id"])
+                                break
+                    client.start_ace_drying(printer.printer_id, temp=temp, duration_min=dur, box_id=box_id, model_id=model_id)
+                    self._refresh_printers_sync(
+                        cfg,
+                        notice=self._tr(f"ACE Pro drying started ({temp}°C, {dur} min).", f"Сушка ACE Pro запущена ({temp}°C, {dur} мин).", cfg),
+                    )
+                except AnycubicError as exc:
+                    self._emit_state(cfg=cfg, error=str(exc))
+
+            self._run_bg(_do_dry_start)
+            return
+
+        if action == "ace_dry_stop":
+            cfg = load_config(path=_CONFIG_FILE)
+            if not cfg.token:
+                return
+            box_id = int(data.get("box_id") or 0)
+            self._emit_state(cfg=cfg, info=self._tr("Stopping ACE Pro drying...", "Остановка сушки ACE Pro...", cfg))
+
+            def _do_dry_stop() -> None:
+                try:
+                    client = AnycubicCloudClient(token=cfg.token)
+                    printer = _resolve_target_printer(client, cfg)
+                    client.stop_ace_drying(printer.printer_id, box_id=box_id)
+                    self._refresh_printers_sync(
+                        cfg,
+                        notice=self._tr("ACE Pro drying stopped.", "Сушка ACE Pro остановлена.", cfg),
+                    )
+                except AnycubicError as exc:
+                    self._emit_state(cfg=cfg, error=str(exc))
+
+            self._run_bg(_do_dry_stop)
+            return
+
+        if action == "toggle_light":
+            cfg = load_config(path=_CONFIG_FILE)
+            if not cfg.token:
+                return
+
+            def _do_light() -> None:
+                try:
+                    client = AnycubicCloudClient(token=cfg.token)
+                    printer = _resolve_target_printer(client, cfg)
+                    cur_on = False
+                    ltype = printer.light_type if printer.light_type is not None else (2 if 41 in (printer.type_function_ids or []) else 1)
+                    for item in self._printers:
+                        if item.get("printer_id") == printer.printer_id:
+                            if item.get("light_on") is not None:
+                                cur_on = bool(item["light_on"])
+                            if item.get("light_type") is not None:
+                                ltype = int(item["light_type"])
+                            break
+                    new_on = not cur_on
+                    client.set_light(printer.printer_id, on=new_on, light_type=ltype)
+                    live = self._mqtt_live.setdefault(printer.printer_id, {})
+                    live["light_on"] = new_on
+                    live["light_type"] = ltype
+                    live["has_light"] = True
+                    for item in self._printers:
+                        if item.get("printer_id") == printer.printer_id:
+                            item["light_on"] = new_on
+                            item["light_type"] = ltype
+                            item["has_light"] = True
+                            break
+                    self._emit_state(
+                        cfg=cfg,
+                        notice=self._tr("LED light turned on.", "Подсветка включена.", cfg)
+                        if new_on
+                        else self._tr("LED light turned off.", "Подсветка выключена.", cfg),
+                    )
+                except AnycubicError as exc:
+                    self._emit_state(cfg=cfg, error=str(exc))
+
+            self._run_bg(_do_light)
+            return
+
+        if action == "set_task_settings":
+            cfg = load_config(path=_CONFIG_FILE)
+            cfg.task_auto_leveling = bool(data.get("task_auto_leveling", False))
+            cfg.task_ai_detect = bool(data.get("task_ai_detect", False))
+            cfg.task_flow_calibration = bool(data.get("task_flow_calibration", False))
+            cfg.task_vibration_comp = bool(data.get("task_vibration_comp", False))
+            cfg.task_camera_timelapse = bool(data.get("task_camera_timelapse", False))
+            cfg.ace_auto_map = bool(data.get("ace_auto_map", True))
+            save_config(cfg, path=_CONFIG_FILE)
+            self._emit_state(
+                cfg=cfg,
+                notice=self._tr("Print start options saved.", "Опции старта печати сохранены.", cfg),
+            )
             return
 
         if action == "set_mode":
