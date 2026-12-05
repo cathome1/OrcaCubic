@@ -1064,6 +1064,119 @@ class TestSSLContextAudit(unittest.TestCase):
             self.assertTrue(san["task_camera_timelapse"])
             self.assertFalse(san["ace_auto_map"])
 
+    def test_print_history_preheat_sound_config_and_mqtt_layer_preservation(self) -> None:
+        from orcacubic.mqtt_client import parse_mqtt_telemetry
+
+        client = AnycubicCloudClient(token="tok_12345678901234567890")
+        seen_urls: list[str] = []
+        sent_bodies: list[dict] = []
+
+        def fake_urlopen(req, timeout=30, context=None):
+            seen_urls.append(req.full_url)
+            if req.data:
+                sent_bodies.append(json.loads(req.data.decode("utf-8")))
+            if "/work/project/getProjects" in req.full_url:
+                return _FakeHTTPResponse(
+                    {
+                        "code": 1,
+                        "data": [
+                            {
+                                "id": 9001,
+                                "printer_id": 287246,
+                                "printer_name": "Kobra 2 Pro",
+                                "gcode_name": "benchy",
+                                "print_status": 2,
+                                "progress": 100,
+                                "print_time": 42,
+                                "material": "12.5g",
+                                "create_time": 1700000000,
+                                "file_id": 5001,
+                                "gcode_id": 8001,
+                                "img": "https://cdn.anycubic.com/thumb.png",
+                            },
+                            {
+                                "id": 9002,
+                                "printer_id": 287246,
+                                "printer_name": "Kobra 2 Pro",
+                                "gcode_name": "failed_part.gcode",
+                                "print_status": 4,
+                                "progress": 15,
+                                "start_time": 1700000000,
+                                "end_time": 1700000600,
+                                "material_used": "3.1g",
+                            },
+                        ],
+                    }
+                )
+            return _FakeHTTPResponse({"code": 1, "data": {}})
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            history = client.get_print_history(limit=20, printer_id=287246)
+            client.preheat_printer(287246, nozzle_temp=350, bed_temp=150)
+            client.preheat_printer(287246, nozzle_temp=210, bed_temp=60, active_project_id=77)
+
+        self.assertIn("limit=20", seen_urls[0])
+        self.assertIn("printer_id=287246", seen_urls[0])
+        self.assertEqual(len(history), 2)
+        self.assertEqual(history[0]["project_id"], 9001)
+        self.assertEqual(history[0]["gcode_name"], "benchy.gcode")
+        self.assertEqual(history[0]["status"], "finished")
+        self.assertEqual(history[0]["print_time_min"], 42)
+        self.assertEqual(history[0]["material_used"], "12.5g")
+        self.assertEqual(history[0]["file_id"], 5001)
+        self.assertEqual(history[0]["gcode_id"], 8001)
+        self.assertEqual(history[0]["img_url"], "https://cdn.anycubic.com/thumb.png")
+        self.assertRegex(history[0]["created_at"], r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$")
+        self.assertEqual(history[1]["status"], "failed")
+        self.assertEqual(history[1]["print_time_min"], 10)
+
+        # Idle preheat: clamped to 300/120, order_id="1216", type=2, no project_id
+        self.assertEqual(sent_bodies[0]["order_id"], "1216")
+        self.assertNotIn("project_id", sent_bodies[0])
+        self.assertEqual(
+            sent_bodies[0]["data"],
+            {"type": 2, "target_nozzle_temp": 300, "target_hotbed_temp": 120},
+        )
+        # Active job preheat: order_id=6 with project_id=77
+        self.assertEqual(sent_bodies[1]["order_id"], 6)
+        self.assertEqual(sent_bodies[1]["project_id"], 77)
+        self.assertEqual(
+            sent_bodies[1]["data"],
+            {"settings": {"target_nozzle_temp": 210, "target_hotbed_temp": 60}},
+        )
+
+        # sound_on_finish config persistence
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.json"
+            default_cfg = load_config(path=cfg_path)
+            self.assertTrue(default_cfg.sound_on_finish)
+            default_cfg.sound_on_finish = False
+            save_config(default_cfg, path=cfg_path)
+            reloaded = load_config(path=cfg_path)
+            self.assertFalse(reloaded.sound_on_finish)
+            self.assertFalse(reloaded.sanitized_dict()["sound_on_finish"])
+
+        # MQTT non-zero current_layer preservation during printing
+        patch_zero = parse_mqtt_telemetry(
+            {
+                "type": "info",
+                "state": "printing",
+                "data": {"curr_layer": 0, "total_layers": 0, "progress": 50},
+            }
+        )
+        self.assertEqual(patch_zero["status"], "printing")
+        self.assertNotIn("current_layer", patch_zero)
+        self.assertNotIn("total_layers", patch_zero)
+        patch_nonzero = parse_mqtt_telemetry(
+            {
+                "type": "info",
+                "state": "printing",
+                "data": {"curr_layer": 14, "total_layers": 120},
+            }
+        )
+        self.assertEqual(patch_nonzero["current_layer"], 14)
+        self.assertEqual(patch_nonzero["total_layers"], 120)
+
 
 if __name__ == "__main__":
     unittest.main()

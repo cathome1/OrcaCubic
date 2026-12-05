@@ -151,6 +151,7 @@ class CloudFileSummary:
     size_bytes: int
     created_at: str = ""
     url: str = ""
+    thumbnail: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -161,6 +162,7 @@ class CloudFileSummary:
             "size_mb": round(self.size_bytes / (1024 * 1024), 2),
             "created_at": self.created_at,
             "url": self.url,
+            "thumbnail": self.thumbnail,
         }
 
 
@@ -997,6 +999,7 @@ class AnycubicCloudClient:
             size_bytes = _to_int(item.get("size"), 0)
             created_at = str(item.get("time") or item.get("create_time") or "")
             url = str(item.get("url") or "")
+            thumb = str(item.get("thumbnail") or "").strip()
             files.append(
                 CloudFileSummary(
                     file_id=fid,
@@ -1005,6 +1008,7 @@ class AnycubicCloudClient:
                     size_bytes=size_bytes,
                     created_at=created_at,
                     url=url,
+                    thumbnail=thumb,
                 )
             )
         return files
@@ -1153,6 +1157,167 @@ class AnycubicCloudClient:
             pass
 
         return 0
+
+    def get_print_history(
+        self,
+        limit: int = 30,
+        printer_id: Optional[int] = None,
+    ) -> List[Dict[str, Any]]:
+        """Return normalized recent print jobs from Anycubic Cloud project history."""
+        query: Dict[str, Any] = {"limit": str(max(1, min(100, int(limit))))}
+        if printer_id is not None and int(printer_id) > 0:
+            query["printer_id"] = str(int(printer_id))
+        resp = self._request_json("GET", EP_GET_PROJECTS, query=query)
+        data = resp.get("data")
+        if not isinstance(data, list):
+            return []
+
+        status_map = {
+            "1": "printing",
+            "printing": "printing",
+            "running": "printing",
+            "2": "finished",
+            "finished": "finished",
+            "done": "finished",
+            "completed": "finished",
+            "3": "cancelled",
+            "cancelled": "cancelled",
+            "canceled": "cancelled",
+            "stopped": "cancelled",
+            "stop": "cancelled",
+            "4": "failed",
+            "failed": "failed",
+            "error": "failed",
+            "5": "paused",
+            "paused": "paused",
+            "pause": "paused",
+        }
+
+        def _fmt_ts(raw_val: Any) -> str:
+            if raw_val is None or raw_val == "":
+                return ""
+            if isinstance(raw_val, (int, float)):
+                ts = float(raw_val)
+                if ts > 1e12:
+                    ts /= 1000.0
+                if ts > 0:
+                    return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts))
+                return ""
+            s = str(raw_val).strip()
+            if s.isdigit():
+                ts = float(int(s))
+                if ts > 1e12:
+                    ts /= 1000.0
+                if ts > 0:
+                    return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts))
+            return s
+
+        items: List[Dict[str, Any]] = []
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            raw_status = item.get("print_status")
+            if raw_status is None or raw_status == "":
+                raw_status = item.get("status") or item.get("state") or ""
+            status_key = str(raw_status).strip().lower()
+            status = status_map.get(status_key, status_key or "finished")
+
+            gcode_name = str(
+                item.get("gcode_name")
+                or item.get("name")
+                or item.get("filename")
+                or ""
+            ).strip()
+            if gcode_name and not gcode_name.lower().endswith(".gcode"):
+                gcode_name = f"{gcode_name}.gcode"
+
+            print_time_min = _to_int(
+                item.get("print_time")
+                or item.get("total_time")
+                or item.get("duration"),
+                0,
+            )
+            if print_time_min <= 0:
+                st_ts = _to_int(item.get("start_time"), 0)
+                en_ts = _to_int(item.get("end_time"), 0)
+                if st_ts > 10**12:
+                    st_ts //= 1000
+                if en_ts > 10**12:
+                    en_ts //= 1000
+                if en_ts > st_ts > 0:
+                    print_time_min = max(1, (en_ts - st_ts) // 60)
+
+            created_raw = (
+                item.get("create_time")
+                or item.get("start_time")
+                or item.get("created_at")
+            )
+            raw_mat = (
+                item.get("material")
+                or item.get("material_used")
+                or item.get("filament_used")
+                or ""
+            )
+            mat_str = str(raw_mat).strip()
+            if mat_str:
+                try:
+                    mv = float(mat_str)
+                    if mv <= 0:
+                        mat_str = ""
+                    else:
+                        mat_str = f"{mv / 1000.0:.2f} m"
+                except ValueError:
+                    pass
+
+            items.append(
+                {
+                    "project_id": _to_int(item.get("id") or item.get("project_id"), 0),
+                    "printer_id": _to_int(item.get("printer_id"), 0),
+                    "printer_name": str(
+                        item.get("printer_name") or item.get("machine_name") or ""
+                    ).strip(),
+                    "gcode_name": gcode_name,
+                    "status": status,
+                    "progress": max(0, min(100, _to_int(item.get("progress"), 0))),
+                    "print_time_min": max(0, print_time_min),
+                    "material_used": mat_str,
+                    "created_at": _fmt_ts(created_raw),
+                    "file_id": _to_int(
+                        item.get("file_id") or item.get("cloud_file_id"), 0
+                    ),
+                    "gcode_id": _to_int(item.get("gcode_id"), 0),
+                    "img_url": str(
+                        item.get("image_id")
+                        or item.get("img")
+                        or item.get("img_url")
+                        or item.get("thumbnail")
+                        or ""
+                    ).strip(),
+                }
+            )
+        return items
+
+    def preheat_printer(
+        self,
+        printer_id: int,
+        nozzle_temp: int,
+        bed_temp: int,
+        active_project_id: int = 0,
+    ) -> Dict[str, Any]:
+        """Set both nozzle and bed targets in one request (supports idle and active print)."""
+        n = max(0, min(300, int(nozzle_temp)))
+        b = max(0, min(120, int(bed_temp)))
+        if int(active_project_id) > 0:
+            return self.update_print_settings(
+                int(printer_id),
+                int(active_project_id),
+                {"target_nozzle_temp": n, "target_hotbed_temp": b},
+            )
+        return self.set_temperature(
+            int(printer_id),
+            target_nozzle_temp=n,
+            target_hotbed_temp=b,
+        )
 
     def pause_print(self, printer_id: int, project_id: int = 0) -> Dict[str, Any]:
         """Pause the active print job on the printer."""

@@ -344,7 +344,7 @@ def parse_mqtt_telemetry(payload_dict: Dict[str, Any]) -> Dict[str, Any]:
         if data.get(layer_key) is not None:
             try:
                 lv = int(float(data[layer_key]))
-                if lv >= 0:
+                if lv > 0 or patch.get("status") == "idle":
                     patch["current_layer"] = lv
             except (ValueError, TypeError):
                 pass
@@ -352,7 +352,7 @@ def parse_mqtt_telemetry(payload_dict: Dict[str, Any]) -> Dict[str, Any]:
         if data.get(total_key) is not None:
             try:
                 tv = int(float(data[total_key]))
-                if tv >= 0:
+                if tv > 0 or patch.get("status") == "idle":
                     patch["total_layers"] = tv
             except (ValueError, TypeError):
                 pass

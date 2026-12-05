@@ -32,6 +32,7 @@ ANYCUBIC_SLICER_NEXT_CONF = (
 @dataclass
 class OrcaCubicConfig:
     token: str = ""
+    user_email: str = ""
     printer_id: Optional[int] = None
     printer_name: str = ""
     default_mode: str = "print"  # "print" | "upload_only"
@@ -48,6 +49,8 @@ class OrcaCubicConfig:
     task_vibration_comp: bool = False
     task_camera_timelapse: bool = False
     ace_auto_map: bool = True
+    check_updates: bool = True
+    sound_on_finish: bool = True
 
     def sanitized_dict(self) -> dict:
         """Return config dict safe for UI/logging (never exposes full token)."""
@@ -70,6 +73,8 @@ class OrcaCubicConfig:
             "task_vibration_comp": self.task_vibration_comp,
             "task_camera_timelapse": self.task_camera_timelapse,
             "ace_auto_map": self.ace_auto_map,
+            "check_updates": self.check_updates,
+            "sound_on_finish": self.sound_on_finish,
         }
 
 
@@ -88,6 +93,7 @@ def load_config(path: Path = DEFAULT_CONFIG_PATH) -> OrcaCubicConfig:
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
             cfg.token = str(raw.get("token", "") or "").strip()
+            cfg.user_email = str(raw.get("user_email", "") or "").strip()
             pid = raw.get("printer_id")
             cfg.printer_id = int(pid) if pid is not None else None
             cfg.printer_name = str(raw.get("printer_name", "") or "")
@@ -111,6 +117,8 @@ def load_config(path: Path = DEFAULT_CONFIG_PATH) -> OrcaCubicConfig:
             cfg.task_vibration_comp = bool(raw.get("task_vibration_comp", False))
             cfg.task_camera_timelapse = bool(raw.get("task_camera_timelapse", False))
             cfg.ace_auto_map = bool(raw.get("ace_auto_map", True))
+            cfg.sound_on_finish = bool(raw.get("sound_on_finish", True))
+            cfg.check_updates = bool(raw.get("check_updates", True))
         except (OSError, ValueError, TypeError):
             pass
 

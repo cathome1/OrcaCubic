@@ -7,7 +7,7 @@
 # name = "OrcaCubic (Anycubic Cloud)"
 # description = "Remote printing, live dashboard, WebRTC camera & timelapses for Anycubic Cloud FDM printers"
 # author = "cathome1"
-# version = "1.1.0"
+# version = "1.2.0"
 # ///
 
 """OrcaSlicer 2.5+ plugin for Anycubic Cloud (all Anycubic Cloud FDM printers)."""
@@ -23,6 +23,7 @@ import secrets
 import sys
 import tempfile
 import threading
+import time
 import webbrowser
 import zipfile
 from pathlib import Path
@@ -58,7 +59,12 @@ import orca  # type: ignore[import-not-found]
 from orcacubic import __version__
 from orcacubic.auth import AnycubicAuthError, AnycubicError, AnycubicTokenExpiredError
 from orcacubic.camera import close_camera_session, open_camera_session
-from orcacubic.client import AnycubicCloudClient, PrinterSummary, build_ams_box_mapping
+from orcacubic.client import (
+    AnycubicCloudClient,
+    PrinterSummary,
+    build_ams_box_mapping,
+    build_ssl_context,
+)
 from orcacubic.config import (
     OrcaCubicConfig,
     load_config,
@@ -1365,11 +1371,47 @@ _PAGE_HTML = """<!DOCTYPE html>
     align-items: start;
   }
   .account-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
-    gap: 18px;
-    align-items: start;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 16px;
+    max-width: 680px;
   }
+  .account-grid > .card {
+    width: 100%;
+    text-align: left;
+  }
+  .settings-field {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 14px;
+    margin-bottom: 12px;
+  }
+  .settings-field-label {
+    min-width: 210px;
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .settings-checks {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+  }
+  .update-banner {
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 22px;
+    background: rgba(0, 184, 148, 0.14);
+    border-bottom: 1px solid rgba(0, 184, 148, 0.45);
+    color: #b7f7e7;
+    font-size: 13px;
+    flex-shrink: 0;
+  }
+  .update-banner.show { display: flex; }
   .empty-state {
     max-width: 480px;
     margin: 48px auto;
@@ -1428,6 +1470,10 @@ _PAGE_HTML = """<!DOCTYPE html>
         <span class="nav-label" data-i18n="nav_files">File Manager</span>
         <span id="navFilesCount" class="nav-badge">0</span>
       </button>
+      <button id="nav-history" class="nav-btn" onclick="switchTab('history')">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg>
+        <span class="nav-label" data-i18n="nav_history">History</span>
+      </button>
       <button id="nav-mesh" class="nav-btn" onclick="switchTab('mesh')">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 17l9-5 9 5-9 5-9-5z"/><path d="M3 12l9-5 9 5"/></svg>
         <span class="nav-label" data-i18n="nav_mesh">Bed Mesh</span>
@@ -1457,6 +1503,10 @@ _PAGE_HTML = """<!DOCTYPE html>
     </header>
 
     <div id="banner" class="banner"></div>
+    <div id="updateBanner" class="update-banner">
+      <span id="updateBannerText"></span>
+      <button class="secondary sm" style="padding:3px 9px;" onclick="dismissUpdateBanner()" title="Close">✕</button>
+    </div>
 
     <main class="workspace">
       <section id="tab-dashboard" class="tab-panel active">
@@ -1512,7 +1562,15 @@ _PAGE_HTML = """<!DOCTYPE html>
             </div>
 
             <div class="card" id="thermalControls">
-              <h3 data-i18n="ctrl_thermal_summary">Temperatures &amp; Fan</h3>
+              <div class="row" style="justify-content:space-between; margin-bottom:10px;">
+                <h3 style="margin:0;" data-i18n="ctrl_thermal_summary">Temperatures &amp; Fan</h3>
+                <div class="row" style="gap:6px;">
+                  <button class="secondary sm" onclick="preheatPrinter(200, 60)" title="PLA 200°C / 60°C">PLA</button>
+                  <button class="secondary sm" onclick="preheatPrinter(235, 75)" title="PETG 235°C / 75°C">PETG</button>
+                  <button class="secondary sm" onclick="preheatPrinter(250, 100)" title="ABS 250°C / 100°C">ABS</button>
+                  <button class="secondary sm" data-i18n="btn_cooldown" onclick="preheatPrinter(0, 0)">Cooldown</button>
+                </div>
+              </div>
               <div class="thermal-rows">
                 <div class="thermal-row">
                   <span class="thermal-label" data-i18n="stat_nozzle">Nozzle</span>
@@ -1552,6 +1610,14 @@ _PAGE_HTML = """<!DOCTYPE html>
               </div>
             </div>
 
+            <div class="card" id="tempChartCard">
+              <div class="row" style="justify-content:space-between; margin-bottom:8px;">
+                <h3 style="margin:0;" data-i18n="temp_chart_title">Temperature History</h3>
+                <div id="tempChartLegend" class="row tabular" style="gap:10px; font-size:11px; color:var(--muted);"></div>
+              </div>
+              <canvas id="tempChartCanvas" width="440" height="140" style="width:100%; height:140px; display:block; border-radius:8px; background:var(--bg); border:1px solid var(--border);"></canvas>
+            </div>
+
             <div id="aceBoxCard" class="card" style="display:none;">
               <div class="row" style="justify-content:space-between; margin-bottom:10px;">
                 <h3 style="margin:0;" data-i18n="ace_title">ACE Pro / Filament</h3>
@@ -1589,6 +1655,7 @@ _PAGE_HTML = """<!DOCTYPE html>
                 </div>
                 <div class="row">
                   <button id="btnToggleLight" class="secondary sm" style="display:none;" data-i18n="btn_light_off" onclick="toggleLight()">💡 Light</button>
+                  <button id="btnCamSnap" class="secondary sm" style="display:none;" data-i18n="btn_cam_snap" onclick="captureCamSnapshot()">📸</button>
                   <button id="btnCamStart" class="sm" data-i18n="btn_cam_start" onclick="startCamera()">Start camera</button>
                   <button id="btnCamStop" class="secondary sm" data-i18n="btn_cam_stop" onclick="stopCamera()" style="display:none;">Stop camera</button>
                 </div>
@@ -1693,6 +1760,22 @@ _PAGE_HTML = """<!DOCTYPE html>
         <div id="cloudFilesList" class="sub" data-i18n="login_to_see_files">Sign in to view cloud files.</div>
       </section>
 
+      <section id="tab-history" class="tab-panel">
+        <div class="card" style="margin-bottom:16px;">
+          <div class="row" style="justify-content:space-between; gap:12px;">
+            <h2 style="margin:0;" data-i18n="history_title">Print History</h2>
+            <div class="row">
+              <select id="historyPrinterFilter" style="min-width:170px;" onchange="renderHistory()">
+                <option value="all" data-i18n="history_flt_all">All printers</option>
+                <option value="selected" data-i18n="history_flt_selected">Selected printer</option>
+              </select>
+              <button id="btnRefreshHistory" class="secondary sm" data-i18n="btn_refresh" onclick="refreshHistory()">Refresh</button>
+            </div>
+          </div>
+        </div>
+        <div id="historyList" class="sub"></div>
+      </section>
+
       <section id="tab-mesh" class="tab-panel">
         <div class="card">
           <h2 data-i18n="cfg_title">printer.cfg Analyzer (Bed Mesh &amp; Calibrations)</h2>
@@ -1759,41 +1842,65 @@ _PAGE_HTML = """<!DOCTYPE html>
           </div>
 
           <div class="card">
-            <h2 data-i18n="settings_title">Settings &amp; Usage</h2>
-            <div class="row" style="justify-content:space-between; margin-bottom:14px;">
-              <span class="sub" data-i18n="settings_lang_label">Interface language</span>
-              <button id="btnLangAccount" class="secondary sm" onclick="toggleLanguage()">EN / RU</button>
-            </div>
-            <div class="row" style="justify-content:space-between; margin-bottom:10px; gap:10px;">
-              <span class="sub" data-i18n="btn_action_print_plate">«Print plate» button</span>
-              <select id="selPrintPlateAction" style="min-width:210px;" onchange="saveButtonActions()">
-                <option value="print" data-i18n="action_opt_print">Upload to cloud &amp; start printing</option>
-                <option value="upload_only" data-i18n="action_opt_upload_cloud">Upload to cloud library only</option>
+            <h2 data-i18n="settings_general_title">General &amp; Updates</h2>
+            <div class="settings-field">
+              <span class="settings-field-label" data-i18n="settings_lang_label">Interface language</span>
+              <select id="selLanguage" style="min-width:160px;" onchange="setLanguage(this.value)">
+                <option value="ru">Русский (RU)</option>
+                <option value="en">English (EN)</option>
               </select>
             </div>
-            <div class="row" style="justify-content:space-between; margin-bottom:12px; gap:10px;">
-              <span class="sub" data-i18n="btn_action_send">«Send» button</span>
-              <select id="selSendAction" style="min-width:210px;" onchange="saveButtonActions()">
-                <option value="upload_only" data-i18n="action_opt_upload_cloud">Upload to cloud library only</option>
-                <option value="print" data-i18n="action_opt_print">Upload to cloud &amp; start printing</option>
-              </select>
-            </div>
-            <label class="row" style="gap:8px; margin-bottom:14px; cursor:pointer;">
-              <input id="chkKeepFileOnPrint" type="checkbox" style="width:auto; flex:none;" onchange="saveButtonActions()" />
-              <span class="sub" style="color:var(--text);" data-i18n="chk_keep_file_on_print">Keep file on printer after printing</span>
-            </label>
-            <div style="border-top:1px solid var(--border); padding-top:12px; margin-bottom:14px;">
-              <h3 style="margin:0 0 8px 0; font-size:13px;" data-i18n="task_opts_title">Print start options (Kobra 3 / S1 / X)</h3>
-              <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(190px, 1fr)); gap:6px 12px;">
-                <label class="row" style="gap:7px; cursor:pointer;"><input id="chkTaskAutoLevel" type="checkbox" style="width:auto; flex:none;" onchange="saveTaskSettings()" /><span class="sub" style="color:var(--text);" data-i18n="chk_task_auto_level">Auto bed leveling</span></label>
-                <label class="row" style="gap:7px; cursor:pointer;"><input id="chkTaskAiDetect" type="checkbox" style="width:auto; flex:none;" onchange="saveTaskSettings()" /><span class="sub" style="color:var(--text);" data-i18n="chk_task_ai_detect">AI spaghetti detection</span></label>
-                <label class="row" style="gap:7px; cursor:pointer;"><input id="chkTaskFlowCalib" type="checkbox" style="width:auto; flex:none;" onchange="saveTaskSettings()" /><span class="sub" style="color:var(--text);" data-i18n="chk_task_flow_calib">Flow calibration</span></label>
-                <label class="row" style="gap:7px; cursor:pointer;"><input id="chkTaskVibComp" type="checkbox" style="width:auto; flex:none;" onchange="saveTaskSettings()" /><span class="sub" style="color:var(--text);" data-i18n="chk_task_vib_comp">Vibration compensation</span></label>
-                <label class="row" style="gap:7px; cursor:pointer;"><input id="chkTaskTimelapse" type="checkbox" style="width:auto; flex:none;" onchange="saveTaskSettings()" /><span class="sub" style="color:var(--text);" data-i18n="chk_task_timelapse">Printer timelapse</span></label>
-                <label class="row" style="gap:7px; cursor:pointer;"><input id="chkAceAutoMap" type="checkbox" style="width:auto; flex:none;" onchange="saveTaskSettings()" /><span class="sub" style="color:var(--text);" data-i18n="chk_ace_auto_map">Auto-map ACE Pro slots</span></label>
+            <div class="settings-checks" style="margin-bottom:10px;">
+              <label class="row" style="gap:8px; cursor:pointer;">
+                <input id="chkCheckUpdates" type="checkbox" style="width:auto; flex:none;" onchange="saveCheckUpdates()" />
+                <span class="sub" style="color:var(--text);" data-i18n="chk_check_updates">Notify when a new version is available</span>
+              </label>
+              <div class="row" style="gap:8px;">
+                <label class="row" style="gap:8px; cursor:pointer;">
+                  <input id="chkSoundOnFinish" type="checkbox" style="width:auto; flex:none;" onchange="saveSoundOnFinish()" />
+                  <span class="sub" style="color:var(--text);" data-i18n="chk_sound_on_finish">Play sound when print finishes</span>
+                </label>
+                <button class="secondary sm" data-i18n="btn_sound_test" onclick="playFinishChime()">🔊 Test</button>
               </div>
             </div>
-            <p class="sub" id="modeHint" style="line-height:1.6;"></p>
+            <div class="sub tabular" id="pluginVersionLabel" style="font-size:12px;"></div>
+          </div>
+
+          <div class="card">
+            <h2 data-i18n="settings_buttons_title">OrcaSlicer Print &amp; Send Buttons</h2>
+            <div class="settings-field">
+              <span class="settings-field-label" data-i18n="btn_action_print_plate">«Print plate» button</span>
+              <select id="selPrintPlateAction" style="min-width:230px;" onchange="saveButtonActions()">
+                <option value="print" data-i18n="action_opt_print">Upload to cloud &amp; start printing</option>
+                <option value="upload_only" data-i18n="action_opt_upload_cloud">Upload to cloud library only</option>
+              </select>
+            </div>
+            <div class="settings-field">
+              <span class="settings-field-label" data-i18n="btn_action_send">«Send» button</span>
+              <select id="selSendAction" style="min-width:230px;" onchange="saveButtonActions()">
+                <option value="upload_only" data-i18n="action_opt_upload_cloud">Upload to cloud library only</option>
+                <option value="print" data-i18n="action_opt_print">Upload to cloud &amp; start printing</option>
+              </select>
+            </div>
+            <div class="settings-checks" style="margin-bottom:12px;">
+              <label class="row" style="gap:8px; cursor:pointer;">
+                <input id="chkKeepFileOnPrint" type="checkbox" style="width:auto; flex:none;" onchange="saveButtonActions()" />
+                <span class="sub" style="color:var(--text);" data-i18n="chk_keep_file_on_print">Keep file on printer after printing</span>
+              </label>
+            </div>
+            <p class="sub" id="modeHint" style="line-height:1.6; margin:0;"></p>
+          </div>
+
+          <div class="card">
+            <h2 data-i18n="task_opts_title">Print Start Options (Kobra 3 / S1 / X)</h2>
+            <div class="settings-checks">
+              <label class="row" style="gap:8px; cursor:pointer;"><input id="chkTaskAutoLevel" type="checkbox" style="width:auto; flex:none;" onchange="saveTaskSettings()" /><span class="sub" style="color:var(--text);" data-i18n="chk_task_auto_level">Auto bed leveling</span></label>
+              <label class="row" style="gap:8px; cursor:pointer;"><input id="chkTaskAiDetect" type="checkbox" style="width:auto; flex:none;" onchange="saveTaskSettings()" /><span class="sub" style="color:var(--text);" data-i18n="chk_task_ai_detect">AI spaghetti detection</span></label>
+              <label class="row" style="gap:8px; cursor:pointer;"><input id="chkTaskFlowCalib" type="checkbox" style="width:auto; flex:none;" onchange="saveTaskSettings()" /><span class="sub" style="color:var(--text);" data-i18n="chk_task_flow_calib">Flow calibration</span></label>
+              <label class="row" style="gap:8px; cursor:pointer;"><input id="chkTaskVibComp" type="checkbox" style="width:auto; flex:none;" onchange="saveTaskSettings()" /><span class="sub" style="color:var(--text);" data-i18n="chk_task_vib_comp">Vibration compensation</span></label>
+              <label class="row" style="gap:8px; cursor:pointer;"><input id="chkTaskTimelapse" type="checkbox" style="width:auto; flex:none;" onchange="saveTaskSettings()" /><span class="sub" style="color:var(--text);" data-i18n="chk_task_timelapse">Printer timelapse</span></label>
+              <label class="row" style="gap:8px; cursor:pointer;"><input id="chkAceAutoMap" type="checkbox" style="width:auto; flex:none;" onchange="saveTaskSettings()" /><span class="sub" style="color:var(--text);" data-i18n="chk_ace_auto_map">Auto-map ACE Pro slots</span></label>
+            </div>
           </div>
         </div>
       </section>
@@ -1911,6 +2018,9 @@ _PAGE_HTML = """<!DOCTYPE html>
       confirm_print: 'Start printing "{name}" on the selected printer?',
       confirm_delete: 'Delete "{name}" from Anycubic Cloud?',
       confirm_stop: 'Stop the current print on the selected printer?',
+      confirm_temp_nozzle: 'Printer is currently printing! Change nozzle temperature to {val}°C?',
+      confirm_temp_bed: 'Printer is currently printing! Change bed temperature to {val}°C?',
+      confirm_temp_preheat: 'Printer is currently printing! Set nozzle to {nozzle}°C and bed to {bed}°C?',
       cam_reconnecting: 'Reconnecting to Anycubic Cloud camera...',
       cam_connecting: 'Connecting to Anycubic Cloud camera...',
       cam_ws_connecting: 'Connecting WebSocket to AWS KVS ({region})...',
@@ -1986,6 +2096,8 @@ _PAGE_HTML = """<!DOCTYPE html>
       no_printer_selected: 'No printer',
       dash_empty_title: 'Connect Anycubic Cloud',
       dash_empty_desc: 'Sign in to monitor your printers, control temperatures, and view live camera streams.',
+      dash_loading_title: 'Loading printers...',
+      dash_loading_desc: 'Connecting to Anycubic Cloud...',
       btn_open_account: 'Open Account',
       controls_title: 'Print Controls',
       cam_title: 'Live Camera',
@@ -1993,6 +2105,11 @@ _PAGE_HTML = """<!DOCTYPE html>
       selected_badge: 'Selected',
       account_title: 'Anycubic Cloud Account',
       settings_title: 'Settings & Usage',
+      settings_general_title: 'General & Updates',
+      settings_buttons_title: 'OrcaSlicer Print & Send Buttons',
+      chk_check_updates: 'Notify when a new version is available',
+      plugin_version_prefix: 'Installed version: v',
+      update_avail_msg: 'New version OrcaCubic v{latest} is available (installed: v{cur}) — update via OrcaSlicer Plugins menu or OrcaCloud.',
       settings_lang_label: 'Interface language',
       not_signed_in_short: 'Not signed in',
       stat_chamber: 'Chamber',
@@ -2010,7 +2127,24 @@ _PAGE_HTML = """<!DOCTYPE html>
       chk_task_flow_calib: 'Flow calibration',
       chk_task_vib_comp: 'Vibration compensation',
       chk_task_timelapse: 'Printer timelapse',
-      chk_ace_auto_map: 'Auto-map ACE Pro slots'
+      chk_ace_auto_map: 'Auto-map ACE Pro slots',
+      nav_history: 'History',
+      btn_cooldown: 'Cooldown',
+      temp_chart_title: 'Temperature History',
+      btn_cam_snap: '📸',
+      history_title: 'Print History',
+      history_flt_all: 'All printers',
+      history_flt_selected: 'Selected printer',
+      history_empty: 'No print history yet.',
+      history_loading: 'Loading print history...',
+      btn_reprint: 'Reprint',
+      status_finished: 'Finished',
+      status_cancelled: 'Cancelled',
+      status_failed: 'Failed',
+      chk_sound_on_finish: 'Play sound when print finishes',
+      btn_sound_test: '🔊 Test',
+      snap_wait_video: 'Wait for camera video to appear first.',
+      snap_saved_default: 'Snapshot saved.'
     },
     ru: {
       checking_status: 'Проверка состояния...',
@@ -2099,6 +2233,9 @@ _PAGE_HTML = """<!DOCTYPE html>
       confirm_print: 'Запустить печать «{name}» на выбранном принтере?',
       confirm_delete: 'Удалить «{name}» из Anycubic Cloud?',
       confirm_stop: 'Остановить текущую печать на выбранном принтере?',
+      confirm_temp_nozzle: 'Принтер сейчас печатает! Изменить температуру сопла на {val}°C?',
+      confirm_temp_bed: 'Принтер сейчас печатает! Изменить температуру стола на {val}°C?',
+      confirm_temp_preheat: 'Принтер сейчас печатает! Установить сопло {nozzle}°C и стол {bed}°C?',
       cam_reconnecting: 'Переподключение к камере Anycubic Cloud...',
       cam_connecting: 'Подключение к камере Anycubic Cloud...',
       cam_ws_connecting: 'Подключение WebSocket к AWS KVS ({region})...',
@@ -2174,6 +2311,8 @@ _PAGE_HTML = """<!DOCTYPE html>
       no_printer_selected: 'Нет принтера',
       dash_empty_title: 'Подключите Anycubic Cloud',
       dash_empty_desc: 'Войдите в аккаунт для мониторинга принтеров, управления температурами и просмотра камеры.',
+      dash_loading_title: 'Загрузка принтеров...',
+      dash_loading_desc: 'Подключение к Anycubic Cloud...',
       btn_open_account: 'Открыть аккаунт',
       controls_title: 'Управление печатью',
       cam_title: 'Камера',
@@ -2181,6 +2320,11 @@ _PAGE_HTML = """<!DOCTYPE html>
       selected_badge: 'Выбран',
       account_title: 'Аккаунт Anycubic Cloud',
       settings_title: 'Настройки и справка',
+      settings_general_title: 'Общие настройки и обновления',
+      settings_buttons_title: 'Кнопки печати в OrcaSlicer',
+      chk_check_updates: 'Уведомлять о выходе новых версий',
+      plugin_version_prefix: 'Установлена версия: v',
+      update_avail_msg: 'Доступна новая версия OrcaCubic v{latest} (установлена v{cur}) — обновите в меню Плагины OrcaSlicer или на OrcaCloud.',
       settings_lang_label: 'Язык интерфейса',
       not_signed_in_short: 'Не авторизован',
       stat_chamber: 'Камера',
@@ -2198,7 +2342,24 @@ _PAGE_HTML = """<!DOCTYPE html>
       chk_task_flow_calib: 'Калибровка потока',
       chk_task_vib_comp: 'Компенсация вибраций',
       chk_task_timelapse: 'Таймлапс на принтере',
-      chk_ace_auto_map: 'Авто-маппинг слотов ACE Pro'
+      chk_ace_auto_map: 'Авто-маппинг слотов ACE Pro',
+      nav_history: 'История',
+      btn_cooldown: 'Охладить',
+      temp_chart_title: 'График температур',
+      btn_cam_snap: '📸',
+      history_title: 'История печатей',
+      history_flt_all: 'Все принтеры',
+      history_flt_selected: 'Выбранный принтер',
+      history_empty: 'История печатей пока пуста.',
+      history_loading: 'Загрузка истории печатей...',
+      btn_reprint: 'Повторить',
+      status_finished: 'Завершено',
+      status_cancelled: 'Отменено',
+      status_failed: 'Ошибка',
+      chk_sound_on_finish: 'Звуковой сигнал по окончании печати',
+      btn_sound_test: '🔊 Тест',
+      snap_wait_video: 'Сначала дождитесь появления видео с камеры.',
+      snap_saved_default: 'Снимок сохранён.'
     }
   };
   let _lang = (navigator.language || '').toLowerCase().startsWith('ru') ? 'ru' : 'en';
@@ -2210,6 +2371,7 @@ _PAGE_HTML = """<!DOCTYPE html>
     dashboard: 'nav_dashboard',
     printers: 'nav_printers',
     files: 'nav_files',
+    history: 'nav_history',
     mesh: 'nav_mesh',
     account: 'nav_account'
   };
@@ -2229,6 +2391,9 @@ _PAGE_HTML = """<!DOCTYPE html>
     }
     if (tabId === 'mesh' && _cfgParsed) {
       renderCfgMesh();
+    }
+    if (tabId === 'history' && !_historyLoaded && _lastState && _lastState.config && _lastState.config.has_token) {
+      refreshHistory();
     }
   }
   function selectPrinterFromTop(val) {
@@ -2268,17 +2433,30 @@ _PAGE_HTML = """<!DOCTYPE html>
     const hintEl = document.getElementById('modeHint');
     if (hintEl) hintEl.innerHTML = t('mode_hint');
     if (_cfgParsed) { renderCfgMesh(); renderCfgCalibrations(); }
-    const langLabel = _lang === 'ru' ? 'EN' : 'RU';
+    if (typeof _historyLoaded !== 'undefined' && _historyLoaded) { renderHistory(); }
     const btnLang = document.getElementById('btnLang');
-    if (btnLang) btnLang.textContent = langLabel;
-    const btnLangAcc = document.getElementById('btnLangAccount');
-    if (btnLangAcc) btnLangAcc.textContent = _lang === 'ru' ? 'English (EN)' : 'Русский (RU)';
+    if (btnLang) btnLang.textContent = _lang === 'ru' ? 'RU' : 'EN';
+    const selLang = document.getElementById('selLanguage');
+    if (selLang) selLang.value = _lang;
   }
-  function toggleLanguage() {
-    const next = _lang === 'ru' ? 'en' : 'ru';
+  function setLanguage(lang) {
+    const next = (lang === 'ru' || lang === 'en') ? lang : 'en';
     applyLanguage(next);
     send({action: 'set_language', language: next});
     if (_lastState) renderState(_lastState);
+  }
+  function toggleLanguage() {
+    setLanguage(_lang === 'ru' ? 'en' : 'ru');
+  }
+  let _updateBannerDismissed = '';
+  function dismissUpdateBanner() {
+    _updateBannerDismissed = (_lastState && _lastState.update_available) || '1';
+    const el = document.getElementById('updateBanner');
+    if (el) el.classList.remove('show');
+  }
+  function saveCheckUpdates() {
+    const chk = document.getElementById('chkCheckUpdates');
+    send({action: 'set_check_updates', check_updates: !!(chk && chk.checked)});
   }
   function saveButtonActions() {
     const ppa = (document.getElementById('selPrintPlateAction') || {}).value || 'print';
@@ -2410,10 +2588,17 @@ _PAGE_HTML = """<!DOCTYPE html>
     send({action: 'printer_control', cmd: 'print_speed', param: val});
     document.getElementById('speedSelect').value = '';
   }
+  function _isPrinterActiveJob() {
+    if (!_lastState || !Array.isArray(_lastState.printers)) return false;
+    const selId = _lastState.config ? _lastState.config.printer_id : null;
+    const p = _lastState.printers.find(function(x) { return x.printer_id === selId; }) || _lastState.printers[0];
+    return !!(p && (p.status === 'printing' || p.status === 'paused'));
+  }
   function setNozzleTemp(overrideVal) {
     const raw = overrideVal !== undefined ? overrideVal : parseInt(document.getElementById('ctrlNozzle').value, 10);
     if (isNaN(raw)) return;
     const val = Math.max(0, Math.min(300, raw));
+    if (_isPrinterActiveJob() && !confirm(t('confirm_temp_nozzle').replace('{val}', val))) return;
     document.getElementById('ctrlNozzle').value = val;
     send({action: 'printer_control', cmd: 'set_nozzle', param: val});
   }
@@ -2421,6 +2606,7 @@ _PAGE_HTML = """<!DOCTYPE html>
     const raw = overrideVal !== undefined ? overrideVal : parseInt(document.getElementById('ctrlBed').value, 10);
     if (isNaN(raw)) return;
     const val = Math.max(0, Math.min(120, raw));
+    if (_isPrinterActiveJob() && !confirm(t('confirm_temp_bed').replace('{val}', val))) return;
     document.getElementById('ctrlBed').value = val;
     send({action: 'printer_control', cmd: 'set_bed', param: val});
   }
@@ -2539,11 +2725,66 @@ _PAGE_HTML = """<!DOCTYPE html>
   function setCamUi(active, statusText) {
     document.getElementById('btnCamStart').style.display = active ? 'none' : '';
     document.getElementById('btnCamStop').style.display = active ? '' : 'none';
+    const snapBtn = document.getElementById('btnCamSnap');
+    if (snapBtn) snapBtn.style.display = active ? '' : 'none';
     document.getElementById('cameraBox').style.display = active ? 'block' : 'none';
     const ph = document.getElementById('camPlaceholder');
     if (ph) ph.style.display = active ? 'none' : 'flex';
     document.getElementById('camStatus').textContent = statusText || '';
     if (active) setTimeout(applyCamTransformCss, 50);
+  }
+  function preheatPrinter(nozzle, bed) {
+    if (_isPrinterActiveJob() && !confirm(t('confirm_temp_preheat').replace('{nozzle}', nozzle).replace('{bed}', bed))) return;
+    const nEl = document.getElementById('ctrlNozzle');
+    const bEl = document.getElementById('ctrlBed');
+    if (nEl) nEl.value = String(nozzle);
+    if (bEl) bEl.value = String(bed);
+    send({action: 'printer_control', cmd: 'preheat', nozzle: nozzle, bed: bed});
+  }
+  let _soundOnFinish = true;
+  function saveSoundOnFinish() {
+    const chk = document.getElementById('chkSoundOnFinish');
+    _soundOnFinish = !!(chk && chk.checked);
+    send({action: 'set_sound_on_finish', enabled: _soundOnFinish});
+  }
+  function playFinishChime() {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      const ctx = new AC();
+      const notes = [523.25, 659.25, 783.99];
+      const now = ctx.currentTime;
+      notes.forEach(function(freq, idx) {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, now + idx * 0.14);
+        gain.gain.setValueAtTime(0.0001, now + idx * 0.14);
+        gain.gain.exponentialRampToValueAtTime(0.14, now + idx * 0.14 + 0.03);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.14 + 0.36);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + idx * 0.14);
+        osc.stop(now + idx * 0.14 + 0.38);
+      });
+      setTimeout(function() { try { ctx.close(); } catch (e) {} }, 1200);
+    } catch (e) {}
+  }
+  function captureCamSnapshot() {
+    const vid = document.getElementById('camVideo');
+    if (!vid || !vid.videoWidth || !vid.videoHeight) {
+      showBanner('info', t('snap_wait_video'));
+      return;
+    }
+    const c = document.createElement('canvas');
+    c.width = vid.videoWidth;
+    c.height = vid.videoHeight;
+    const ctx = c.getContext('2d');
+    _drawLeveledFrame(ctx, vid, c.width, c.height);
+    const dataUrl = c.toDataURL('image/png');
+    const comma = dataUrl.indexOf(',');
+    const b64 = comma !== -1 ? dataUrl.slice(comma + 1) : '';
+    if (b64) send({action: 'save_snapshot', data_b64: b64});
   }
   let _camReconnectCount = 0;
   let _camActiveDesired = false;
@@ -3145,7 +3386,109 @@ _PAGE_HTML = """<!DOCTYPE html>
     if (_tlRecorder && wasActive && effStatus === 'idle') {
       stopTimelapse();
     }
+    if (wasActive && effStatus === 'idle' && _soundOnFinish) {
+      playFinishChime();
+    }
+    pushTempSample(p);
+    renderTempChart(p.printer_id);
     renderAceBox(p);
+  }
+  const _tempHistory = {};
+  function pushTempSample(p) {
+    if (!p || p.printer_id === undefined) return;
+    const hasN = p.nozzle_temp !== null && p.nozzle_temp !== undefined;
+    const hasB = p.bed_temp !== null && p.bed_temp !== undefined;
+    if (!hasN && !hasB) return;
+    const key = String(p.printer_id);
+    if (!_tempHistory[key]) _tempHistory[key] = [];
+    const arr = _tempHistory[key];
+    arr.push({
+      ts: Date.now(),
+      nozzle: hasN ? Number(p.nozzle_temp) : null,
+      targetNozzle: p.target_nozzle_temp !== null && p.target_nozzle_temp !== undefined ? Number(p.target_nozzle_temp) : null,
+      bed: hasB ? Number(p.bed_temp) : null,
+      targetBed: p.target_bed_temp !== null && p.target_bed_temp !== undefined ? Number(p.target_bed_temp) : null,
+      chamber: (p.chamber_temp !== null && p.chamber_temp !== undefined && Number(p.chamber_temp) > 0) ? Number(p.chamber_temp) : null
+    });
+    if (arr.length > 240) arr.splice(0, arr.length - 240);
+  }
+  function renderTempChart(printerId) {
+    const canvas = document.getElementById('tempChartCanvas');
+    const legendEl = document.getElementById('tempChartLegend');
+    if (!canvas) return;
+    const samples = _tempHistory[String(printerId)] || [];
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const W = Math.max(260, Math.round(canvas.clientWidth || 440));
+    const H = 140;
+    if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) {
+      canvas.width = Math.round(W * dpr);
+      canvas.height = Math.round(H * dpr);
+    }
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = '#14161a';
+    ctx.fillRect(0, 0, W, H);
+    const padL = 36, padR = 10, padT = 12, padB = 18;
+    const pw = W - padL - padR, ph = H - padT - padB;
+    let maxT = 80;
+    let hasChamber = false;
+    samples.forEach(function(s) {
+      [s.nozzle, s.targetNozzle, s.bed, s.targetBed, s.chamber].forEach(function(v) {
+        if (v !== null && v > maxT) maxT = v;
+      });
+      if (s.chamber !== null) hasChamber = true;
+    });
+    maxT = Math.ceil((maxT + 15) / 25) * 25;
+    ctx.strokeStyle = 'rgba(143,152,166,0.16)';
+    ctx.lineWidth = 1;
+    ctx.fillStyle = '#8f98a6';
+    ctx.font = '10px ui-monospace, monospace';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    for (let i = 0; i <= 4; i++) {
+      const val = Math.round((maxT / 4) * i);
+      const y = padT + ph - (val / maxT) * ph;
+      ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(W - padR, y); ctx.stroke();
+      ctx.fillText(val + '°', padL - 5, y);
+    }
+    function drawSeries(getter, color, dashed) {
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = dashed ? 1.2 : 2;
+      if (dashed) ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      let started = false;
+      const n = samples.length;
+      for (let i = 0; i < n; i++) {
+        const v = getter(samples[i]);
+        if (v === null || v === undefined) continue;
+        const x = n > 1 ? (padL + (i / (n - 1)) * pw) : (padL + pw);
+        const y = padT + ph - Math.max(0, Math.min(1, v / maxT)) * ph;
+        if (!started) { ctx.moveTo(x, y); started = true; }
+        else ctx.lineTo(x, y);
+      }
+      if (started) ctx.stroke();
+      ctx.restore();
+    }
+    if (samples.length) {
+      drawSeries(function(s) { return s.targetNozzle > 0 ? s.targetNozzle : null; }, 'rgba(245,158,11,0.45)', true);
+      drawSeries(function(s) { return s.targetBed > 0 ? s.targetBed : null; }, 'rgba(56,189,248,0.45)', true);
+      drawSeries(function(s) { return s.nozzle; }, '#f59e0b', false);
+      drawSeries(function(s) { return s.bed; }, '#38bdf8', false);
+      if (hasChamber) drawSeries(function(s) { return s.chamber; }, '#a78bfa', false);
+    }
+    if (legendEl) {
+      const last = samples.length ? samples[samples.length - 1] : null;
+      const parts = [
+        '<span style="color:#f59e0b;">● ' + escapeHtml(t('stat_nozzle')) + (last && last.nozzle !== null ? (' ' + Math.round(last.nozzle) + '°') : '') + '</span>',
+        '<span style="color:#38bdf8;">● ' + escapeHtml(t('stat_bed')) + (last && last.bed !== null ? (' ' + Math.round(last.bed) + '°') : '') + '</span>'
+      ];
+      if (hasChamber) {
+        parts.push('<span style="color:#a78bfa;">● ' + escapeHtml(t('stat_chamber')) + (last && last.chamber !== null ? (' ' + Math.round(last.chamber) + '°') : '') + '</span>');
+      }
+      legendEl.innerHTML = parts.join('');
+    }
   }
   function renderAceBox(p) {
     const card = document.getElementById('aceBoxCard');
@@ -3390,9 +3733,17 @@ _PAGE_HTML = """<!DOCTYPE html>
     }
     const dashEmpty = document.getElementById('dashEmptyState');
     if (dashEmpty) {
-      dashEmpty.style.display = (!hasToken || !printers.length) ? 'block' : 'none';
+      const showEmpty = !hasToken || !printers.length;
+      dashEmpty.style.display = showEmpty ? 'block' : 'none';
+      const titleEl = document.getElementById('dashEmptyTitle');
+      const descEl = document.getElementById('dashEmptyDesc');
       const btnDL = document.getElementById('btnDashLogin');
+      const btnDA = document.getElementById('btnDashAccount');
+      const isLoading = hasToken && !printers.length && !st.updated_at;
+      if (titleEl) titleEl.textContent = isLoading ? t('dash_loading_title') : (hasToken ? t('no_printers') : t('dash_empty_title'));
+      if (descEl) descEl.textContent = isLoading ? t('dash_loading_desc') : (hasToken ? '' : t('dash_empty_desc'));
       if (btnDL) btnDL.style.display = (hasHelper && !hasToken) ? '' : 'none';
+      if (btnDA) btnDA.style.display = isLoading ? 'none' : '';
     }
     if (selId && st.config && st.config.camera_transforms && st.config.camera_transforms[String(selId)]) {
       const saved = st.config.camera_transforms[String(selId)];
@@ -3410,6 +3761,26 @@ _PAGE_HTML = """<!DOCTYPE html>
     if (selSA && st.config && st.config.send_action) selSA.value = st.config.send_action;
     const chkKeep = document.getElementById('chkKeepFileOnPrint');
     if (chkKeep && st.config) chkKeep.checked = !!st.config.keep_file_on_print;
+    const chkUpd = document.getElementById('chkCheckUpdates');
+    if (chkUpd && st.config) chkUpd.checked = st.config.check_updates !== false;
+    const chkSound = document.getElementById('chkSoundOnFinish');
+    if (chkSound && st.config) {
+      _soundOnFinish = st.config.sound_on_finish !== false;
+      chkSound.checked = _soundOnFinish;
+    }
+    const verEl = document.getElementById('pluginVersionLabel');
+    if (verEl && st.plugin_version) verEl.textContent = t('plugin_version_prefix') + st.plugin_version;
+    const updBannerEl = document.getElementById('updateBanner');
+    const updBannerTxt = document.getElementById('updateBannerText');
+    if (updBannerEl && updBannerTxt) {
+      const latest = st.update_available || '';
+      if (latest && st.config && st.config.check_updates !== false && _updateBannerDismissed !== latest) {
+        updBannerTxt.textContent = '✨ ' + t('update_avail_msg').replace('{latest}', latest).replace('{cur}', st.plugin_version || '');
+        updBannerEl.classList.add('show');
+      } else {
+        updBannerEl.classList.remove('show');
+      }
+    }
     renderMonitor(printers, selId);
     renderPrintersList(st);
     renderUnifiedFiles(st);
@@ -3480,6 +3851,15 @@ _PAGE_HTML = """<!DOCTYPE html>
         btnDel.onclick = function() { deleteCloudFile(f.file_id, f.name); };
         actions.appendChild(btnPrint);
         actions.appendChild(btnDel);
+        if (f.thumbnail && f.thumbnail.startsWith('https://') && f.thumbnail.indexOf('X-Amz-Signature=') !== -1) {
+          const thumb = document.createElement('img');
+          thumb.src = f.thumbnail;
+          thumb.alt = '';
+          thumb.referrerPolicy = 'no-referrer';
+          thumb.style.cssText = 'width:44px;height:44px;border-radius:8px;object-fit:cover;background:var(--bg);border:1px solid var(--border);flex:none;';
+          thumb.onerror = function() { this.style.display = 'none'; };
+          div.appendChild(thumb);
+        }
         div.appendChild(left);
         div.appendChild(actions);
         wrap.appendChild(div);
@@ -3567,10 +3947,15 @@ _PAGE_HTML = """<!DOCTYPE html>
       return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];
     });
   }
-  if (window.orca && typeof window.orca.onMessage === 'function') {
-    window.orca.onMessage(function(msg) {
-      if (msg && msg.type === 'state') renderState(msg);
-      else if (msg && msg.type === 'camera_session') {
+  let _orcaBridgeBound = false;
+  let _stateReceived = false;
+  function _bindOrcaBridge() {
+    if (_orcaBridgeBound) return true;
+    if (window.orca && typeof window.orca.onMessage === 'function') {
+      _orcaBridgeBound = true;
+      window.orca.onMessage(function(msg) {
+        if (msg && msg.type === 'state') { _stateReceived = true; renderState(msg); }
+        else if (msg && msg.type === 'camera_session') {
         if (msg.session && msg.session.protocol === 'agora') connectAgoraCamera(msg.session);
         else connectKvsWebRtc(msg.session);
       }
@@ -3582,6 +3967,16 @@ _PAGE_HTML = """<!DOCTYPE html>
       else if (msg && msg.type === 'timelapse_saved') {
         document.getElementById('tlStatus').textContent = msg.text || t('tl_saved_default');
         showBanner('ok', msg.text || t('tl_saved_default'));
+      }
+      else if (msg && msg.type === 'snapshot_saved') {
+        showBanner('ok', msg.text || t('snap_saved_default'));
+      }
+      else if (msg && msg.type === 'print_history') {
+        _historyLoaded = true;
+        _historyItems = Array.isArray(msg.items) ? msg.items : [];
+        const btnH = document.getElementById('btnRefreshHistory');
+        if (btnH) { btnH.disabled = false; btnH.textContent = t('btn_refresh'); }
+        renderHistory();
       }
       else if (msg && msg.type === 'printer_files') {
         const src = msg.source === 'udisk' ? 'udisk' : 'local';
@@ -3609,7 +4004,118 @@ _PAGE_HTML = """<!DOCTYPE html>
         if (btn) { btn.disabled = false; btn.textContent = t('btn_refresh_files'); }
         renderUnifiedFiles(_lastState);
       }
+      });
+      return true;
+    }
+    return false;
+  }
+  _bindOrcaBridge();
+  let _historyItems = [];
+  let _historyLoaded = false;
+  function refreshHistory() {
+    const btn = document.getElementById('btnRefreshHistory');
+    if (btn) { btn.disabled = true; btn.textContent = t('btn_loading'); }
+    const listEl = document.getElementById('historyList');
+    if (listEl && !_historyItems.length) listEl.textContent = t('history_loading');
+    send({action: 'refresh_history'});
+  }
+  function reprintHistoryItem(idx) {
+    const item = _historyItems[idx];
+    if (!item) return;
+    const name = item.gcode_name || ('#' + item.project_id);
+    if (!confirm(t('confirm_print').replace('{name}', name))) return;
+    if (Number(item.file_id || 0) > 0) {
+      send({action: 'print_cloud_file', file_id: item.file_id, gcode_id: item.gcode_id || 0, name: name, url: ''});
+    } else if (item.gcode_name) {
+      send({action: 'print_printer_file', source: 'local', path: '/', filename: item.gcode_name});
+    }
+  }
+  function renderHistory() {
+    const listEl = document.getElementById('historyList');
+    if (!listEl) return;
+    const flt = (document.getElementById('historyPrinterFilter') || {}).value || 'all';
+    const selId = _lastState && _lastState.config ? _lastState.config.printer_id : null;
+    const rows = _historyItems.map(function(it, idx) { return { item: it, idx: idx }; }).filter(function(entry) {
+      if (flt === 'selected' && selId && entry.item.printer_id !== selId) return false;
+      return true;
     });
+    if (!rows.length) {
+      listEl.textContent = t('history_empty');
+      return;
+    }
+    const stMap = {
+      finished: { cls: 'idle', label: t('status_finished') },
+      printing: { cls: 'printing', label: t('status_printing') },
+      paused: { cls: 'paused', label: t('status_paused') },
+      cancelled: { cls: 'offline', label: t('status_cancelled') },
+      failed: { cls: 'offline', label: t('status_failed') }
+    };
+    const cloudThumbByGid = {};
+    ((_lastState && _lastState.cloud_files) || []).forEach(function(cf) {
+      if (cf.gcode_id && cf.thumbnail && cf.thumbnail.indexOf('X-Amz-Signature=') !== -1) {
+        cloudThumbByGid[String(cf.gcode_id)] = cf.thumbnail;
+      }
+    });
+    listEl.innerHTML = '';
+    const wrap = document.createElement('div');
+    wrap.className = 'files-list';
+    rows.forEach(function(entry) {
+      const it = entry.item;
+      const signedThumb = (it.img_url && it.img_url.indexOf('X-Amz-Signature=') !== -1)
+        ? it.img_url
+        : ((it.gcode_id && cloudThumbByGid[String(it.gcode_id)]) || '');
+      const stInfo = stMap[it.status] || { cls: 'idle', label: it.status || '—' };
+      const div = document.createElement('div');
+      div.className = 'file-row';
+      let durStr = '';
+      if (it.print_time_min > 0) {
+        if (it.print_time_min >= 60) {
+          const hrs = Math.floor(it.print_time_min / 60);
+          const mins = it.print_time_min % 60;
+          durStr = _lang === 'ru' ? (hrs + 'ч ' + mins + 'м') : (hrs + 'h ' + mins + 'm');
+        } else {
+          durStr = it.print_time_min + ' ' + t('min_short');
+        }
+      }
+      const metaParts = [
+        it.printer_name,
+        it.created_at,
+        durStr,
+        it.material_used
+      ].filter(Boolean);
+      const left = document.createElement('div');
+      left.style.flex = '1';
+      left.style.minWidth = '0';
+      left.innerHTML =
+        '<div class="row" style="gap:8px; margin-bottom:3px;">' +
+          '<span class="badge ' + stInfo.cls + '">' + escapeHtml(stInfo.label) + '</span>' +
+          '<strong style="word-break:break-word;">' + escapeHtml(it.gcode_name || ('#' + it.project_id)) + '</strong>' +
+        '</div>' +
+        '<div class="sub tabular">' + escapeHtml(metaParts.join(' · ')) + '</div>';
+      const actions = document.createElement('div');
+      actions.className = 'row';
+      actions.style.flexShrink = '0';
+      if (Number(it.file_id || 0) > 0 || it.gcode_name) {
+        const btn = document.createElement('button');
+        btn.className = 'secondary sm';
+        btn.textContent = t('btn_reprint');
+        btn.onclick = function() { reprintHistoryItem(entry.idx); };
+        actions.appendChild(btn);
+      }
+      if (signedThumb) {
+        const thumb = document.createElement('img');
+        thumb.src = signedThumb;
+        thumb.alt = '';
+        thumb.referrerPolicy = 'no-referrer';
+        thumb.style.cssText = 'width:44px;height:44px;border-radius:8px;object-fit:cover;background:var(--bg);border:1px solid var(--border);flex:none;';
+        thumb.onerror = function() { this.style.display = 'none'; };
+        div.appendChild(thumb);
+      }
+      div.appendChild(left);
+      div.appendChild(actions);
+      wrap.appendChild(div);
+    });
+    listEl.appendChild(wrap);
   }
   // --- Klipper printer.cfg Analyzer (Bed Mesh 2D/3D + Calibrations) ---
   let _cfgParsed = null;
@@ -4211,7 +4717,18 @@ _PAGE_HTML = """<!DOCTYPE html>
       const savedCfg = JSON.parse(localStorage.getItem(_CFG_STORE_KEY) || 'null');
       if (savedCfg && savedCfg.text) loadPrinterCfgText(savedCfg.text, savedCfg.name, true);
     } catch (e) {}
-    send({action: 'init', detected_lang: _lang});
+    function _bootInit(attempt) {
+      if (_stateReceived) return;
+      const bound = _bindOrcaBridge();
+      if (bound && window.orca && typeof window.orca.postMessage === 'function') {
+        send({action: 'init', detected_lang: _lang});
+      }
+      if (attempt < 10) {
+        const delay = attempt < 3 ? 150 : (attempt < 6 ? 400 : 1000);
+        setTimeout(function() { _bootInit(attempt + 1); }, delay);
+      }
+    }
+    _bootInit(0);
     setInterval(function() {
       send({action: 'poll_status'});
     }, 10000);
@@ -4309,6 +4826,42 @@ def _decode_validated_video(data_b64: str, ext: str) -> bytes:
     return raw
 
 
+_UPDATE_CHECK_URL = (
+    "https://raw.githubusercontent.com/cathome1/OrcaCubic/main/orcacubic/__init__.py"
+)
+_UPDATE_CHECK_INTERVAL_SEC = 6 * 3600
+
+
+def _parse_version_tuple(ver: str) -> tuple:
+    parts = []
+    for tok in str(ver or "").strip().lstrip("vV").split("."):
+        digits = ""
+        for ch in tok:
+            if ch.isdigit():
+                digits += ch
+            else:
+                break
+        if digits:
+            parts.append(int(digits))
+    return tuple(parts)
+
+
+def _fetch_latest_version() -> str:
+    """Fetch latest OrcaCubic version string from GitHub main branch (stdlib only)."""
+    import re
+    import urllib.request
+
+    req = urllib.request.Request(
+        _UPDATE_CHECK_URL,
+        headers={"User-Agent": f"OrcaCubic/{__version__}"},
+        method="GET",
+    )
+    with urllib.request.urlopen(req, timeout=5, context=build_ssl_context()) as resp:
+        text = resp.read(2048).decode("utf-8", errors="ignore")
+    m = re.search(r'__version__\s*=\s*["\']([0-9]+\.[0-9]+(?:\.[0-9]+)?)["\']', text)
+    return m.group(1) if m else ""
+
+
 class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
     """In-slicer page for Anycubic Cloud login, printer selection, and status."""
 
@@ -4328,6 +4881,8 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
         self._mqtt_live: Dict[int, Dict[str, Any]] = {}
         self._printer_files_path: Dict[tuple, str] = {}
         self._ui_lang: str = "en"
+        self._update_available: str = ""
+        self._update_checked_at: float = 0.0
         self._mqtt = AnycubicMqttWatcher(
             on_telemetry=self._on_mqtt_telemetry,
             on_file_list=self._on_mqtt_file_list,
@@ -4384,9 +4939,15 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
         ):
             if k in patch:
                 live[k] = patch[k]
+        if (patch.get("current_layer") or 0) > 0:
+            live["current_layer"] = int(patch["current_layer"])
+        if (patch.get("total_layers") or 0) > 0:
+            live["total_layers"] = int(patch["total_layers"])
         if patch.get("status") == "idle":
             live.pop("target_nozzle_temp", None)
             live.pop("target_bed_temp", None)
+            live.pop("current_layer", None)
+            live.pop("total_layers", None)
         updated = False
         for item in self._printers:
             if item.get("printer_id") == printer_id:
@@ -4403,6 +4964,28 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
         if updated:
             self._updated_at = datetime.datetime.now().strftime("%H:%M:%S")
             self._emit_state()
+
+    def _check_updates_bg(self, cfg: OrcaCubicConfig) -> None:
+        if not cfg.check_updates:
+            return
+        now = time.monotonic()
+        if self._update_checked_at and (now - self._update_checked_at) < _UPDATE_CHECK_INTERVAL_SEC:
+            return
+        self._update_checked_at = now
+
+        def _do_check() -> None:
+            try:
+                latest = _fetch_latest_version()
+                if latest and _parse_version_tuple(latest) > _parse_version_tuple(__version__):
+                    self._update_available = latest
+                    self._emit_state()
+                elif self._update_available:
+                    self._update_available = ""
+                    self._emit_state()
+            except Exception:
+                pass
+
+        self._run_bg(_do_check)
 
     def trigger_status_refresh(self, notice: str = "") -> None:
         cfg = load_config(path=_CONFIG_FILE)
@@ -4463,6 +5046,8 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
                 "cloud_files": self._cloud_files,
                 "cloud_storage": self._cloud_storage,
                 "default_timelapse_dir": str(_TIMELAPSE_DIR),
+                "plugin_version": __version__,
+                "update_available": self._update_available if current_cfg.check_updates else "",
                 "has_login_helper": (
                 find_login_helper(extra_search_dirs=[_PLUGIN_DIR]) is not None
                 or find_chromium_browser() is not None
@@ -4481,7 +5066,6 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
             return
         try:
             client = AnycubicCloudClient(token=cfg.token)
-            self._user = client.get_user_info()
             printers = client.get_printers_with_live_status()
             self._printers = [p.to_dict() for p in printers]
             for item in self._printers:
@@ -4492,6 +5076,13 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
                 if item.get("status") in ("idle", "offline"):
                     cached_live.pop("target_nozzle_temp", None)
                     cached_live.pop("target_bed_temp", None)
+                    cached_live.pop("current_layer", None)
+                    cached_live.pop("total_layers", None)
+                else:
+                    if (item.get("current_layer") or 0) > 0:
+                        cached_live["current_layer"] = int(item["current_layer"])
+                    if (item.get("total_layers") or 0) > 0:
+                        cached_live["total_layers"] = int(item["total_layers"])
                 for k, v in cached_live.items():
                     if k == "multi_color_box":
                         if not item.get("multi_color_box") and v:
@@ -4499,19 +5090,12 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
                     elif k == "has_light":
                         if v:
                             item[k] = True
+                    elif k in ("current_layer", "total_layers"):
+                        if not (item.get(k) or 0) and v:
+                            item[k] = v
                     elif item.get(k) is None:
                         item[k] = v
             self._updated_at = datetime.datetime.now().strftime("%H:%M:%S")
-            mqtt_targets = [
-                (p.printer_id, p.machine_type, p.printer_key)
-                for p in printers
-                if p.machine_type and p.printer_key
-            ]
-            self._mqtt.configure(
-                token=cfg.token,
-                email=str(self._user.get("email") or ""),
-                targets=mqtt_targets,
-            )
             if _ACTIVE_AGENT is not None and printers:
                 _ACTIVE_AGENT.announce_printers(printers)
             if cfg.printer_id is None and printers:
@@ -4519,12 +5103,36 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
                 cfg.printer_id = chosen.printer_id
                 cfg.printer_name = chosen.name
                 save_config(cfg, path=_CONFIG_FILE)
+            # Show printers immediately without waiting for user_info or cloud files
+            self._emit_state(cfg=cfg, notice=notice)
+            email = str(self._user.get("email") or cfg.user_email or "").strip()
+            if not email:
+                try:
+                    self._user = client.get_user_info()
+                    email = str(self._user.get("email") or "").strip()
+                    if email:
+                        cfg.user_email = email
+                        save_config(cfg, path=_CONFIG_FILE)
+                except AnycubicError:
+                    pass
+            elif not self._user.get("email"):
+                self._user["email"] = email
+            mqtt_targets = [
+                (p.printer_id, p.machine_type, p.printer_key)
+                for p in printers
+                if p.machine_type and p.printer_key
+            ]
+            self._mqtt.configure(
+                token=cfg.token,
+                email=email,
+                targets=mqtt_targets,
+            )
             try:
                 self._cloud_storage = client.get_cloud_storage()
                 self._cloud_files = [f.to_dict() for f in client.get_cloud_files(limit=25)]
+                self._emit_state(cfg=cfg)
             except AnycubicError:
                 pass
-            self._emit_state(cfg=cfg, notice=notice)
         except AnycubicTokenExpiredError as exc:
             self._printers = []
             self._user = {}
@@ -4551,6 +5159,8 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
                 self._ui_lang = dl
             cfg = load_config(path=_CONFIG_FILE)
             self._emit_state(cfg=cfg)
+            if cfg.check_updates:
+                self._check_updates_bg(cfg)
             if cfg.token:
                 self._run_bg(lambda: self._refresh_printers_sync(cfg))
             return
@@ -4606,6 +5216,7 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
         if action == "logout":
             cfg = load_config(path=_CONFIG_FILE)
             cfg.token = ""
+            cfg.user_email = ""
             save_config(cfg, path=_CONFIG_FILE)
             self._mqtt.stop()
             self._mqtt_live.clear()
@@ -4863,6 +5474,13 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
                         if item.get("status") in ("idle", "offline"):
                             cached_live.pop("target_nozzle_temp", None)
                             cached_live.pop("target_bed_temp", None)
+                            cached_live.pop("current_layer", None)
+                            cached_live.pop("total_layers", None)
+                        else:
+                            if (item.get("current_layer") or 0) > 0:
+                                cached_live["current_layer"] = int(item["current_layer"])
+                            if (item.get("total_layers") or 0) > 0:
+                                cached_live["total_layers"] = int(item["total_layers"])
                         for k, v in cached_live.items():
                             if k == "multi_color_box":
                                 if not item.get("multi_color_box") and v:
@@ -4870,6 +5488,9 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
                             elif k == "has_light":
                                 if v:
                                     item[k] = True
+                            elif k in ("current_layer", "total_layers"):
+                                if not (item.get(k) or 0) and v:
+                                    item[k] = v
                             elif item.get(k) is None:
                                 item[k] = v
                     self._updated_at = datetime.datetime.now().strftime("%H:%M:%S")
@@ -4894,6 +5515,7 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
                 "set_fan",
                 "set_aux_fan",
                 "set_chamber_fan",
+                "preheat",
             ):
                 return
             self._emit_state(
@@ -4952,6 +5574,14 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
                         pct = max(0, min(100, int(str(param))))
                         client.set_chamber_fan_speed(printer_id=pid, fan_speed_pct=pct)
                         msg = self._tr(f"Chamber fan set to {pct}% on {printer.name}.", f"Вытяжка {pct}% отправлена на {printer.name}.", cfg)
+                    elif cmd == "preheat":
+                        n_temp = max(0, min(300, int(data.get("nozzle") or 0)))
+                        b_temp = max(0, min(120, int(data.get("bed") or 0)))
+                        client.preheat_printer(printer_id=pid, nozzle_temp=n_temp, bed_temp=b_temp, active_project_id=active_proj)
+                        if n_temp == 0 and b_temp == 0:
+                            msg = self._tr(f"Cooldown sent to {printer.name}.", f"Охлаждение отправлено на {printer.name}.", cfg)
+                        else:
+                            msg = self._tr(f"Preheat {n_temp}°C / {b_temp}°C sent to {printer.name}.", f"Предпрогрев {n_temp}°C / {b_temp}°C отправлен на {printer.name}.", cfg)
                     else:
                         speed_mode = max(1, min(3, int(str(param))))
                         client.update_print_settings(
@@ -5095,6 +5725,25 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
                     cfg,
                 ),
             )
+            return
+
+        if action == "set_check_updates":
+            cfg = load_config(path=_CONFIG_FILE)
+            cfg.check_updates = bool(data.get("check_updates", True))
+            save_config(cfg, path=_CONFIG_FILE)
+            if not cfg.check_updates:
+                self._update_available = ""
+                self._emit_state(
+                    cfg=cfg,
+                    notice=self._tr("Update notifications disabled.", "Уведомления об обновлениях отключены.", cfg),
+                )
+            else:
+                self._update_checked_at = 0.0
+                self._emit_state(
+                    cfg=cfg,
+                    notice=self._tr("Update notifications enabled.", "Уведомления об обновлениях включены.", cfg),
+                )
+                self._check_updates_bg(cfg)
             return
 
         if action == "set_language":
@@ -5263,6 +5912,72 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
                 cfg=cfg,
                 notice=self._tr("Print start options saved.", "Опции старта печати сохранены.", cfg),
             )
+            return
+
+        if action == "refresh_history":
+            cfg = load_config(path=_CONFIG_FILE)
+            if not cfg.token:
+                self.post_message({"type": "print_history", "items": []})
+                return
+
+            def _do_history() -> None:
+                try:
+                    client = AnycubicCloudClient(token=cfg.token)
+                    items = client.get_print_history(limit=30)
+                    self.post_message({"type": "print_history", "items": items})
+                except AnycubicError as exc:
+                    self.post_message({"type": "print_history", "items": []})
+                    self._emit_state(cfg=cfg, error=str(exc))
+
+            self._run_bg(_do_history)
+            return
+
+        if action == "set_sound_on_finish":
+            cfg = load_config(path=_CONFIG_FILE)
+            cfg.sound_on_finish = bool(data.get("enabled", True))
+            save_config(cfg, path=_CONFIG_FILE)
+            self._emit_state(cfg=cfg)
+            return
+
+        if action == "save_snapshot":
+            b64 = str(data.get("data_b64") or "")
+            if not b64:
+                return
+            cfg = load_config(path=_CONFIG_FILE)
+            target_dir = (
+                Path(cfg.timelapse_dir).expanduser()
+                if cfg.timelapse_dir
+                else _TIMELAPSE_DIR
+            )
+            try:
+                png_bytes = base64.b64decode(b64, validate=True)
+                if len(png_bytes) < 16 or not png_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+                    raise ValueError("Invalid PNG image header.")
+                if not target_dir.exists():
+                    target_dir.mkdir(parents=True, exist_ok=True)
+                ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+                out_path = target_dir / f"snapshot_{ts}.png"
+                with open(out_path, "wb") as fp:
+                    fp.write(png_bytes)
+                self.post_message(
+                    {
+                        "type": "snapshot_saved",
+                        "text": self._tr(
+                            f"Snapshot saved: {out_path}",
+                            f"Снимок сохранён: {out_path}",
+                            cfg,
+                        ),
+                    }
+                )
+            except Exception as exc:
+                self._emit_state(
+                    cfg=cfg,
+                    error=self._tr(
+                        f"Failed to save snapshot: {exc}",
+                        f"Не удалось сохранить снимок: {exc}",
+                        cfg,
+                    ),
+                )
             return
 
         if action == "set_mode":
