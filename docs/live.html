@@ -137,8 +137,8 @@
     </div>
     <button class="primary" onclick="reconnect()">🔄</button>
   </div>
-  <div class="stage" id="camStage">
-    <video id="camVideo" autoplay playsinline muted></video>
+  <div class="stage" id="camStage" onclick="forcePlay()">
+    <video id="camVideo" autoplay playsinline webkit-playsinline muted></video>
     <div id="overlay" class="overlay">Connecting to printer camera...</div>
   </div>
   <div class="bar">
@@ -201,6 +201,10 @@
     vid.style.transform = 'rotate(' + total + 'deg) scale(' + sx + ',' + sy + ')';
   }
 
+  window.forcePlay = function() {
+    const vid = document.getElementById('camVideo');
+    if (vid) vid.play().catch(function(){});
+  };
   window.rotate90 = function() { _tf.base_rot = (Number(_tf.base_rot || 0) + 90) % 360; applyTransform(); };
   window.flipH = function() { _tf.flip_h = !_tf.flip_h; applyTransform(); };
   window.flipV = function() { _tf.flip_v = !_tf.flip_v; applyTransform(); };
@@ -250,11 +254,24 @@
     pc.addTransceiver('video', { direction: 'recvonly' });
     pc.addTransceiver('audio', { direction: 'recvonly' });
     pc.ontrack = function(ev) {
+      if (ev.track && ev.track.kind !== 'video') return;
       const vid = document.getElementById('camVideo');
-      if (vid && ev.streams && ev.streams[0]) {
+      if (vid) {
         vid.muted = true;
         vid.playsInline = true;
-        vid.srcObject = ev.streams[0];
+        vid.srcObject = (ev.streams && ev.streams[0]) ? ev.streams[0] : new MediaStream([ev.track]);
+        vid.onloadedmetadata = function() {
+          applyTransform();
+          vid.play().catch(function(){});
+          if (vid.videoWidth > 0) {
+            setStatus('LIVE · ' + vid.videoWidth + '×' + vid.videoHeight, true);
+          }
+        };
+        vid.onplaying = function() {
+          if (vid.videoWidth > 0) {
+            setStatus('LIVE · ' + vid.videoWidth + '×' + vid.videoHeight, true);
+          }
+        };
         vid.play().catch(function(){});
         applyTransform();
         setStatus('LIVE · ' + (sess.region || 'AWS KVS'), true);
