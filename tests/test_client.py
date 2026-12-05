@@ -1180,7 +1180,7 @@ class TestSSLContextAudit(unittest.TestCase):
     def test_v130_config_preheat_maintenance_and_masked_notifications(self) -> None:
         import orcacubic
 
-        self.assertEqual(orcacubic.__version__, "1.3.1")
+        self.assertEqual(orcacubic.__version__, "1.4.0")
         with tempfile.TemporaryDirectory() as tmp:
             cfg_path = Path(tmp) / "config.json"
             cfg = OrcaCubicConfig(
@@ -1310,6 +1310,115 @@ class TestSSLContextAudit(unittest.TestCase):
         self.assertEqual(watcher.subscribed_printer_ids, [101, 102])
         watcher.set_printers([(102, "20025", "key2"), (103, "20026", "key3")])
         self.assertEqual(watcher.subscribed_printer_ids, [102, 103])
+
+    def test_v140_telegram_bot_whitelist_lang_screens_and_photo_multipart(self) -> None:
+        from orcacubic.notifications import build_telegram_photo_multipart
+        from orcacubic.telegram_bot import OrcaCubicTelegramBot, TG_I18N
+
+        # EN/RU I18N parity inside Telegram bot
+        self.assertEqual(set(TG_I18N["en"].keys()), set(TG_I18N["ru"].keys()))
+
+        # Multipart PNG validation
+        with self.assertRaises(ValueError):
+            build_telegram_photo_multipart("12345", b"not-a-png")
+        fake_png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+        body, ctype = build_telegram_photo_multipart("12345", fake_png, caption="<b>Test</b>")
+        self.assertIn("multipart/form-data; boundary=", ctype)
+        self.assertIn(b"image/png", body)
+        self.assertIn(fake_png, body)
+
+        # Config persistence for telegram bot fields
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.json"
+            cfg = OrcaCubicConfig(
+                token="tok_12345678901234567890",
+                notify_telegram_token="123:ABC",
+                notify_telegram_chat_id="555777",
+                telegram_bot_enabled=True,
+                telegram_bot_lang="",
+                telegram_snap_auto_open=False,
+            )
+            save_config(cfg, path=cfg_path)
+            loaded = load_config(path=cfg_path)
+            self.assertTrue(loaded.telegram_bot_enabled)
+            self.assertEqual(loaded.telegram_bot_lang, "")
+            self.assertFalse(loaded.telegram_snap_auto_open)
+
+            printers = [
+                {
+                    "printer_id": 101,
+                    "name": "Kobra 2 Pro",
+                    "model": "Anycubic Kobra 2 Pro",
+                    "machine_type": "20021",
+                    "online": True,
+                    "status": "idle",
+                    "nozzle_temp": 25,
+                    "target_nozzle_temp": 0,
+                    "bed_temp": 24,
+                    "target_bed_temp": 0,
+                    "total_print_time": "120h 30m",
+                }
+            ]
+            bot = OrcaCubicTelegramBot(
+                load_cfg=lambda: load_config(path=cfg_path),
+                save_cfg=lambda c: save_config(c, path=cfg_path),
+                get_printers_snapshot=lambda: printers,
+                refresh_printers=lambda: printers,
+                request_snapshot=lambda auto_open: (fake_png, "") if auto_open else (None, "camera_closed"),
+            )
+
+            sent_calls: list[tuple] = []
+
+            def fake_tg_call(token, method, payload=None, timeout=10.0):
+                sent_calls.append((method, payload or {}))
+                return True, {"message_id": 42}, ""
+
+            with mock.patch("orcacubic.notifications.tg_api_call", side_effect=fake_tg_call):
+                # Unauthorized chat_id must be rejected silently
+                ok_unauth = bot.handle_update(
+                    {"message": {"chat": {"id": 999999}, "text": "/start"}}
+                )
+                self.assertFalse(ok_unauth)
+                self.assertEqual(len(sent_calls), 0)
+
+                # First /start prompts language selection
+                ok_start = bot.handle_update(
+                    {"message": {"chat": {"id": 555777}, "text": "/start"}}
+                )
+                self.assertTrue(ok_start)
+                self.assertEqual(sent_calls[-1][0], "sendMessage")
+                self.assertIn("lang:ru", json.dumps(sent_calls[-1][1]))
+
+                # Selecting Russian saves language and sends persistent ReplyKeyboard
+                bot.handle_update(
+                    {
+                        "callback_query": {
+                            "id": "cb1",
+                            "data": "lang:ru",
+                            "message": {"message_id": 42, "chat": {"id": 555777}},
+                        }
+                    }
+                )
+                self.assertEqual(load_config(path=cfg_path).telegram_bot_lang, "ru")
+                self.assertTrue(any("keyboard" in (p.get("reply_markup") or {}) for _, p in sent_calls))
+
+                # Kobra 2 idle controls show firmware hint
+                txt_ctrl, _ = bot._screen_controls(load_config(path=cfg_path))
+                self.assertIn("Kobra 2", txt_ctrl)
+
+                # Two-step confirmation for Stop print
+                printers[0]["status"] = "printing"
+                sent_calls.clear()
+                bot.handle_update(
+                    {
+                        "callback_query": {
+                            "id": "cb2",
+                            "data": "ask:stop",
+                            "message": {"message_id": 42, "chat": {"id": 555777}},
+                        }
+                    }
+                )
+                self.assertTrue(any("do:stop" in json.dumps(p) for m, p in sent_calls if m == "editMessageText"))
 
 
 if __name__ == "__main__":

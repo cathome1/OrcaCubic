@@ -7,7 +7,7 @@
 # name = "OrcaCubic (Anycubic Cloud)"
 # description = "Remote printing, live dashboard, WebRTC camera & timelapses for Anycubic Cloud FDM printers"
 # author = "cathome1"
-# version = "1.3.1"
+# version = "1.4.0"
 # ///
 
 """OrcaSlicer 2.5+ plugin for Anycubic Cloud (all Anycubic Cloud FDM printers)."""
@@ -85,6 +85,7 @@ from orcacubic.notifications import (
     dispatch_print_notification,
     format_print_notification,
 )
+from orcacubic.telegram_bot import OrcaCubicTelegramBot
 
 _DATA_DIR = _PLUGIN_ROOT / "data"
 _CONFIG_FILE = _DATA_DIR / "config.json"
@@ -1988,6 +1989,19 @@ _PAGE_HTML = """<!DOCTYPE html>
               <span class="settings-field-label" data-i18n="notify_tg_chat">Telegram Chat ID</span>
               <input id="inpTelegramChatId" type="text" data-i18n-placeholder="notify_tg_chat_ph" placeholder="e.g. 123456789" />
             </div>
+            <div class="settings-checks" style="margin:10px 0 12px; padding:10px 12px; border-radius:8px; background:var(--surface); border:1px solid var(--border);">
+              <div class="row" style="justify-content:space-between;">
+                <label class="row" style="gap:8px; cursor:pointer;">
+                  <input id="chkTelegramBotEnabled" type="checkbox" style="width:auto; flex:none;" />
+                  <span class="sub" style="color:var(--text); font-weight:600;" data-i18n="chk_tg_bot_enabled">Interactive Telegram bot (button control in OrcaSlicer)</span>
+                </label>
+                <span id="tgBotStatusBadge" class="sub" style="font-size:11px; font-weight:600;"></span>
+              </div>
+              <label class="row" style="gap:8px; cursor:pointer;">
+                <input id="chkTelegramSnapAutoOpen" type="checkbox" style="width:auto; flex:none;" />
+                <span class="sub" style="color:var(--text);" data-i18n="chk_tg_snap_auto_open">Auto-open camera briefly for /snap if closed</span>
+              </label>
+            </div>
             <div class="settings-field">
               <span class="settings-field-label" data-i18n="notify_discord_url">Discord Webhook URL</span>
               <input id="inpDiscordWebhook" type="password" data-i18n-placeholder="notify_discord_url_ph" placeholder="https://discord.com/api/webhooks/..." />
@@ -2267,6 +2281,10 @@ _PAGE_HTML = """<!DOCTYPE html>
       notify_tg_token_ph: '123456:ABC-DEF...',
       notify_tg_chat: 'Telegram Chat ID',
       notify_tg_chat_ph: 'e.g. 123456789',
+      chk_tg_bot_enabled: 'Interactive Telegram bot (button control in OrcaSlicer)',
+      chk_tg_snap_auto_open: 'Auto-open camera briefly for /snap if closed',
+      tg_bot_active: 'Bot: Active',
+      tg_bot_off: 'Bot: Off',
       notify_discord_url: 'Discord Webhook URL',
       notify_discord_url_ph: 'https://discord.com/api/webhooks/...',
       chk_notify_finish: 'On finish',
@@ -2518,6 +2536,10 @@ _PAGE_HTML = """<!DOCTYPE html>
       notify_tg_token_ph: '123456:ABC-DEF...',
       notify_tg_chat: 'Telegram Chat ID',
       notify_tg_chat_ph: 'напр. 123456789',
+      chk_tg_bot_enabled: 'Интерактивный Telegram-бот (кнопочное управление в OrcaSlicer)',
+      chk_tg_snap_auto_open: 'Автозапуск камеры на 1 кадр для /snap (если закрыта)',
+      tg_bot_active: 'Бот: Активен',
+      tg_bot_off: 'Бот: Выкл',
       notify_discord_url: 'Discord Webhook URL',
       notify_discord_url_ph: 'https://discord.com/api/webhooks/...',
       chk_notify_finish: 'По окончании',
@@ -3039,7 +3061,9 @@ _PAGE_HTML = """<!DOCTYPE html>
       notify_on_finish: !!(document.getElementById('chkNotifyFinish') && document.getElementById('chkNotifyFinish').checked),
       notify_on_pause: !!(document.getElementById('chkNotifyPause') && document.getElementById('chkNotifyPause').checked),
       notify_on_error: !!(document.getElementById('chkNotifyError') && document.getElementById('chkNotifyError').checked),
-      notify_telegram_chat_id: ((document.getElementById('inpTelegramChatId') || {}).value || '').trim()
+      notify_telegram_chat_id: ((document.getElementById('inpTelegramChatId') || {}).value || '').trim(),
+      telegram_bot_enabled: !!(document.getElementById('chkTelegramBotEnabled') && document.getElementById('chkTelegramBotEnabled').checked),
+      telegram_snap_auto_open: !!(document.getElementById('chkTelegramSnapAutoOpen') && document.getElementById('chkTelegramSnapAutoOpen').checked)
     };
     const tgVal = (tgTokEl && tgTokEl.value ? tgTokEl.value : '').trim();
     const dcVal = (dcUrlEl && dcUrlEl.value ? dcUrlEl.value : '').trim();
@@ -3697,11 +3721,13 @@ _PAGE_HTML = """<!DOCTYPE html>
       _tlManualStopped = false;
     }
 
-    // Auto-start timelapse when print starts (unless user manually stopped it for this print)
+    // Auto-start camera & timelapse when print starts (unless user manually stopped it for this print)
     if (_tlAutoEnabled && !_tlRecorder && !_tlManualStopped && effStatus === 'printing') {
       const vid = document.getElementById('camVideo');
       if (vid && vid.videoWidth > 0 && vid.videoHeight > 0) {
         startTimelapse();
+      } else if (!_camActiveDesired) {
+        startCamera(false);
       }
     }
 
@@ -4226,6 +4252,15 @@ _PAGE_HTML = """<!DOCTYPE html>
       if (ne) ne.checked = st.config.notify_on_error !== false;
       const chatEl = document.getElementById('inpTelegramChatId');
       if (chatEl && document.activeElement !== chatEl) chatEl.value = st.config.notify_telegram_chat_id || '';
+      const tgBotChk = document.getElementById('chkTelegramBotEnabled');
+      if (tgBotChk) tgBotChk.checked = !!st.config.telegram_bot_enabled;
+      const tgSnapChk = document.getElementById('chkTelegramSnapAutoOpen');
+      if (tgSnapChk) tgSnapChk.checked = st.config.telegram_snap_auto_open !== false;
+      const tgBadge = document.getElementById('tgBotStatusBadge');
+      if (tgBadge) {
+        tgBadge.textContent = st.telegram_bot_running ? t('tg_bot_active') : t('tg_bot_off');
+        tgBadge.style.color = st.telegram_bot_running ? 'var(--accent)' : 'var(--muted)';
+      }
       const tgHint = document.getElementById('telegramTokenHint');
       if (tgHint) tgHint.textContent = st.config.has_telegram_token ? (t('notify_saved_hint') + ': ' + (st.config.telegram_token_preview || '***')) : '';
       const dcHint = document.getElementById('discordWebhookHint');
@@ -4437,6 +4472,147 @@ _PAGE_HTML = """<!DOCTYPE html>
       }
       else if (msg && msg.type === 'browser_notify') {
         showBrowserNotification(msg.title || 'OrcaCubic', msg.body || '');
+      }
+      else if (msg && msg.type === 'tg_request_snapshot') {
+        (function(reqId, autoOpen, keepOpen) {
+          function grabFrame() {
+            const vid = document.getElementById('camVideo');
+            if (!vid || vid.readyState < 2 || !vid.videoWidth || !vid.videoHeight) return '';
+            const c = document.createElement('canvas');
+            c.width = vid.videoWidth;
+            c.height = vid.videoHeight;
+            const ctx = c.getContext('2d');
+            _drawLeveledFrame(ctx, vid, c.width, c.height);
+            const dataUrl = c.toDataURL('image/jpeg', 0.85);
+            const comma = dataUrl.indexOf(',');
+            return comma !== -1 ? dataUrl.slice(comma + 1) : '';
+          }
+          const immediate = grabFrame();
+          if (immediate) {
+            send({action: 'tg_snapshot_reply', req_id: reqId, ok: true, data_b64: immediate});
+            return;
+          }
+          if (!autoOpen) {
+            send({action: 'tg_snapshot_reply', req_id: reqId, ok: false, reason: 'camera_closed'});
+            return;
+          }
+          window._tgAutoOpenedCam = true;
+          stopCamera(true);
+          startCamera(false);
+          const startedAt = Date.now();
+          let settling = false;
+          const timer = setInterval(function() {
+            if (settling) return;
+            const vid = document.getElementById('camVideo');
+            if (vid && vid.readyState >= 2 && vid.videoWidth > 0 && vid.videoHeight > 0) {
+              settling = true;
+              clearInterval(timer);
+              setTimeout(function() {
+                const b64 = grabFrame();
+                if (b64) {
+                  send({action: 'tg_snapshot_reply', req_id: reqId, ok: true, data_b64: b64});
+                } else {
+                  send({action: 'tg_snapshot_reply', req_id: reqId, ok: false, reason: 'timeout'});
+                }
+                if (!keepOpen) {
+                  window._tgAutoOpenedCam = false;
+                  setTimeout(function() { try { stopCamera(false); } catch (e) {} }, 250);
+                }
+              }, 1200);
+            } else if (Date.now() - startedAt > 20000) {
+              clearInterval(timer);
+              window._tgAutoOpenedCam = false;
+              send({action: 'tg_snapshot_reply', req_id: reqId, ok: false, reason: 'timeout'});
+              try { stopCamera(false); } catch (e) {}
+            }
+          }, 250);
+        })(String(msg.req_id || ''), !!msg.auto_open, !!msg.keep_open);
+      }
+      else if (msg && msg.type === 'tg_release_camera') {
+        if (window._tgAutoOpenedCam) {
+          window._tgAutoOpenedCam = false;
+          try { stopCamera(false); } catch (e) {}
+        }
+      }
+      else if (msg && msg.type === 'tg_request_clip') {
+        (function(reqId, autoOpen, durSec) {
+          const secs = Math.max(3, Math.min(15, Number(durSec || 8)));
+          function recordFromVideo(vid, shouldCloseAfter) {
+            if (typeof MediaRecorder === 'undefined') {
+              send({action: 'tg_clip_reply', req_id: reqId, ok: false, reason: 'unsupported'});
+              if (shouldCloseAfter) try { stopCamera(false); } catch (e) {}
+              return;
+            }
+            const c = document.createElement('canvas');
+            c.width = Math.min(960, vid.videoWidth || 640);
+            c.height = Math.round(c.width * ((vid.videoHeight || 480) / (vid.videoWidth || 640)));
+            const ctx = c.getContext('2d');
+            _drawLeveledFrame(ctx, vid, c.width, c.height);
+            const stream = c.captureStream(12);
+            const mimeCandidates = ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp8', 'video/webm'];
+            let mime = '';
+            for (let i = 0; i < mimeCandidates.length; i++) {
+              if (MediaRecorder.isTypeSupported(mimeCandidates[i])) { mime = mimeCandidates[i]; break; }
+            }
+            const ext = mime.indexOf('mp4') !== -1 ? 'mp4' : 'webm';
+            const chunks = [];
+            let rec;
+            try {
+              rec = mime ? new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 1200000 }) : new MediaRecorder(stream);
+            } catch (e) {
+              send({action: 'tg_clip_reply', req_id: reqId, ok: false, reason: 'recorder_err'});
+              if (shouldCloseAfter) try { stopCamera(false); } catch (e2) {}
+              return;
+            }
+            const drawTimer = setInterval(function() {
+              if (vid && vid.readyState >= 2 && vid.videoWidth > 0) {
+                _drawLeveledFrame(ctx, vid, c.width, c.height);
+              }
+            }, 83);
+            rec.ondataavailable = function(ev) { if (ev.data && ev.data.size > 0) chunks.push(ev.data); };
+            rec.onstop = function() {
+              clearInterval(drawTimer);
+              if (shouldCloseAfter) setTimeout(function() { try { stopCamera(false); } catch (e) {} }, 200);
+              const blob = new Blob(chunks, { type: mime || ('video/' + ext) });
+              const reader = new FileReader();
+              reader.onloadend = function() {
+                const res = String(reader.result || '');
+                const comma = res.indexOf(',');
+                const b64 = comma !== -1 ? res.slice(comma + 1) : '';
+                send({action: 'tg_clip_reply', req_id: reqId, ok: !!b64, ext: ext, data_b64: b64});
+              };
+              reader.readAsDataURL(blob);
+            };
+            rec.start();
+            setTimeout(function() { try { if (rec.state !== 'inactive') rec.stop(); } catch (e) {} }, secs * 1000);
+          }
+          const vid0 = document.getElementById('camVideo');
+          if (vid0 && vid0.readyState >= 2 && vid0.videoWidth > 0 && vid0.videoHeight > 0) {
+            recordFromVideo(vid0, false);
+            return;
+          }
+          if (!autoOpen) {
+            send({action: 'tg_clip_reply', req_id: reqId, ok: false, reason: 'camera_closed'});
+            return;
+          }
+          stopCamera(true);
+          startCamera(false);
+          const startedAt = Date.now();
+          let startedRec = false;
+          const waitT = setInterval(function() {
+            if (startedRec) return;
+            const v = document.getElementById('camVideo');
+            if (v && v.readyState >= 2 && v.videoWidth > 0 && v.videoHeight > 0) {
+              startedRec = true;
+              clearInterval(waitT);
+              setTimeout(function() { recordFromVideo(v, true); }, 1000);
+            } else if (Date.now() - startedAt > 20000) {
+              clearInterval(waitT);
+              send({action: 'tg_clip_reply', req_id: reqId, ok: false, reason: 'timeout'});
+              try { stopCamera(false); } catch (e) {}
+            }
+          }, 250);
+        })(String(msg.req_id || ''), !!msg.auto_open, Number(msg.duration_sec || 8));
       }
       else if (msg && msg.type === 'print_history') {
         _historyLoaded = true;
@@ -5338,6 +5514,16 @@ def _decode_validated_png(data_b64: str) -> bytes:
     return raw
 
 
+def _decode_validated_image(data_b64: str) -> bytes:
+    """Decode base64-encoded snapshot and verify PNG or JPEG magic header."""
+    raw = base64.b64decode(data_b64, validate=True)
+    if len(raw) < 16 or not (
+        raw.startswith(b"\x89PNG\r\n\x1a\n") or raw.startswith(b"\xff\xd8\xff")
+    ):
+        raise ValueError("Invalid PNG/JPEG image header.")
+    return raw
+
+
 _UPDATE_CHECK_URL = (
     "https://raw.githubusercontent.com/cathome1/OrcaCubic/main/orcacubic/__init__.py"
 )
@@ -5385,6 +5571,11 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
                 _ACTIVE_PAGE._mqtt.stop()
             except Exception:
                 pass
+        if _ACTIVE_PAGE is not None and hasattr(_ACTIVE_PAGE, "_tg_bot"):
+            try:
+                _ACTIVE_PAGE._tg_bot.stop()
+            except Exception:
+                pass
         self._printers: List[Dict[str, Any]] = []
         self._user: Dict[str, Any] = {}
         self._updated_at: str = ""
@@ -5396,11 +5587,121 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
         self._ui_lang: str = "en"
         self._update_available: str = ""
         self._update_checked_at: float = 0.0
+        self._tg_lock = threading.Lock()
+        self._tg_snap_events: Dict[str, threading.Event] = {}
+        self._tg_snap_results: Dict[str, Tuple[Optional[bytes], str]] = {}
+        self._tg_clip_events: Dict[str, threading.Event] = {}
+        self._tg_clip_results: Dict[str, Tuple[Optional[bytes], str, str]] = {}
+        self._tg_file_events: Dict[tuple, threading.Event] = {}
+        self._tg_file_results: Dict[tuple, List[Dict[str, Any]]] = {}
         self._mqtt = AnycubicMqttWatcher(
             on_telemetry=self._on_mqtt_telemetry,
             on_file_list=self._on_mqtt_file_list,
         )
+        self._tg_bot = OrcaCubicTelegramBot(
+            load_cfg=lambda: load_config(path=_CONFIG_FILE),
+            save_cfg=lambda c: save_config(c, path=_CONFIG_FILE),
+            get_printers_snapshot=lambda: [dict(p) for p in self._printers],
+            refresh_printers=self._tg_refresh_printers,
+            request_snapshot=self._tg_request_snapshot,
+            list_printer_files=self._tg_list_printer_files,
+            on_config_changed=lambda: self._emit_state(),
+            lease_path=_DATA_DIR / "tg_bot_lease.json",
+            request_clip=self._tg_request_clip,
+            release_camera=self._tg_release_camera,
+        )
         _ACTIVE_PAGE = self
+
+    def _tg_refresh_printers(self) -> List[Dict[str, Any]]:
+        cfg = load_config(path=_CONFIG_FILE)
+        if not cfg.token:
+            return []
+        try:
+            self._refresh_printers_sync(cfg)
+        except Exception:
+            pass
+        return [dict(p) for p in self._printers]
+
+    def _tg_request_snapshot(
+        self, auto_open: bool, keep_open: bool = False
+    ) -> Tuple[Optional[bytes], str]:
+        req_id = f"tg_{int(time.time() * 1000)}_{os.getpid()}"
+        ev = threading.Event()
+        with self._tg_lock:
+            self._tg_snap_events[req_id] = ev
+        try:
+            self.post_message(
+                {
+                    "type": "tg_request_snapshot",
+                    "req_id": req_id,
+                    "auto_open": bool(auto_open),
+                    "keep_open": bool(keep_open),
+                }
+            )
+        except Exception:
+            with self._tg_lock:
+                self._tg_snap_events.pop(req_id, None)
+            return None, "timeout"
+        waited = ev.wait(timeout=24.0)
+        with self._tg_lock:
+            self._tg_snap_events.pop(req_id, None)
+            res = self._tg_snap_results.pop(req_id, (None, "timeout"))
+        return res if waited else (None, "timeout")
+
+    def _tg_release_camera(self) -> None:
+        try:
+            self.post_message({"type": "tg_release_camera"})
+        except Exception:
+            pass
+
+    def _tg_request_clip(
+        self, auto_open: bool, duration_sec: int = 8
+    ) -> Tuple[Optional[bytes], str, str]:
+        req_id = f"tgc_{int(time.time() * 1000)}_{os.getpid()}"
+        ev = threading.Event()
+        with self._tg_lock:
+            self._tg_clip_events[req_id] = ev
+        try:
+            self.post_message(
+                {
+                    "type": "tg_request_clip",
+                    "req_id": req_id,
+                    "auto_open": bool(auto_open),
+                    "duration_sec": int(duration_sec),
+                }
+            )
+        except Exception:
+            with self._tg_lock:
+                self._tg_clip_events.pop(req_id, None)
+            return None, "mp4", "timeout"
+        waited = ev.wait(timeout=38.0)
+        with self._tg_lock:
+            self._tg_clip_events.pop(req_id, None)
+            res = self._tg_clip_results.pop(req_id, (None, "mp4", "timeout"))
+        return res if waited else (None, "mp4", "timeout")
+
+    def _tg_list_printer_files(
+        self, printer_id: int, source: str, path: str
+    ) -> List[Dict[str, Any]]:
+        cfg = load_config(path=_CONFIG_FILE)
+        if not cfg.token:
+            return []
+        key = (int(printer_id), source)
+        ev = threading.Event()
+        with self._tg_lock:
+            self._tg_file_events[key] = ev
+        self._printer_files_path[key] = path or "/"
+        try:
+            client = AnycubicCloudClient(token=cfg.token)
+            client.request_printer_files(printer_id=int(printer_id), source=source, path=path or "/")
+        except Exception:
+            with self._tg_lock:
+                self._tg_file_events.pop(key, None)
+            return []
+        ev.wait(timeout=8.0)
+        with self._tg_lock:
+            self._tg_file_events.pop(key, None)
+            return list(self._tg_file_results.pop(key, []))
 
     def _tr(self, en: str, ru: str, cfg: Optional[OrcaCubicConfig] = None) -> str:
         c = cfg if cfg is not None else load_config(path=_CONFIG_FILE)
@@ -5433,6 +5734,12 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
                 "records": sorted_recs,
             }
         )
+        key = (int(printer_id), source)
+        with self._tg_lock:
+            ev = self._tg_file_events.get(key)
+            if ev is not None:
+                self._tg_file_results[key] = sorted_recs
+                ev.set()
 
     def _on_mqtt_telemetry(self, printer_id: int, patch: Dict[str, Any]) -> None:
         patch = dict(patch)
@@ -5605,6 +5912,7 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
                 "default_timelapse_dir": str(_TIMELAPSE_DIR),
                 "plugin_version": __version__,
                 "update_available": self._update_available if current_cfg.check_updates else "",
+                "telegram_bot_running": bool(getattr(self, "_tg_bot", None) and self._tg_bot.is_running),
                 "has_login_helper": (
                 find_login_helper(extra_search_dirs=[_PLUGIN_DIR]) is not None
                 or find_chromium_browser() is not None
@@ -5716,6 +6024,10 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
             if dl in ("en", "ru"):
                 self._ui_lang = dl
             cfg = load_config(path=_CONFIG_FILE)
+            try:
+                self._tg_bot.start_or_sync(cfg)
+            except Exception:
+                pass
             self._emit_state(cfg=cfg)
             if cfg.check_updates:
                 self._check_updates_bg(cfg)
@@ -6557,6 +6869,43 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
             )
             return
 
+        if action == "tg_snapshot_reply":
+            req_id = str(data.get("req_id") or "")
+            ok = bool(data.get("ok"))
+            reason = str(data.get("reason") or "")
+            png_bytes: Optional[bytes] = None
+            if ok and data.get("data_b64"):
+                try:
+                    png_bytes = _decode_validated_image(str(data.get("data_b64")))
+                except Exception:
+                    png_bytes = None
+                    reason = "invalid_image"
+            with self._tg_lock:
+                self._tg_snap_results[req_id] = (png_bytes, reason)
+                ev = self._tg_snap_events.get(req_id)
+                if ev is not None:
+                    ev.set()
+            return
+
+        if action == "tg_clip_reply":
+            req_id = str(data.get("req_id") or "")
+            ok = bool(data.get("ok"))
+            ext = "mp4" if str(data.get("ext") or "mp4").lower() == "mp4" else "webm"
+            reason = str(data.get("reason") or "")
+            vid_bytes: Optional[bytes] = None
+            if ok and data.get("data_b64"):
+                try:
+                    vid_bytes = _decode_validated_video(str(data.get("data_b64")), ext)
+                except Exception:
+                    vid_bytes = None
+                    reason = "invalid_video"
+            with self._tg_lock:
+                self._tg_clip_results[req_id] = (vid_bytes, ext, reason)
+                ev = self._tg_clip_events.get(req_id)
+                if ev is not None:
+                    ev.set()
+            return
+
         if action == "save_notifications":
             cfg = load_config(path=_CONFIG_FILE)
             cfg.notify_browser = bool(data.get("notify_browser", False))
@@ -6564,11 +6913,17 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
             cfg.notify_on_pause = bool(data.get("notify_on_pause", True))
             cfg.notify_on_error = bool(data.get("notify_on_error", True))
             cfg.notify_telegram_chat_id = str(data.get("notify_telegram_chat_id") or "").strip()
+            cfg.telegram_bot_enabled = bool(data.get("telegram_bot_enabled", False))
+            cfg.telegram_snap_auto_open = bool(data.get("telegram_snap_auto_open", True))
             if "notify_telegram_token" in data:
                 cfg.notify_telegram_token = str(data.get("notify_telegram_token") or "").strip()
             if "notify_discord_webhook" in data:
                 cfg.notify_discord_webhook = str(data.get("notify_discord_webhook") or "").strip()
             save_config(cfg, path=_CONFIG_FILE)
+            try:
+                self._tg_bot.start_or_sync(cfg)
+            except Exception:
+                pass
             self._emit_state(
                 cfg=cfg,
                 notice=self._tr("Notification settings saved.", "Настройки уведомлений сохранены.", cfg),

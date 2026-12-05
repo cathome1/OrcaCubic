@@ -135,6 +135,9 @@ class OrcaCubicConfig:
     notify_on_finish: bool = True
     notify_on_pause: bool = True
     notify_on_error: bool = True
+    telegram_bot_enabled: bool = False
+    telegram_bot_lang: str = ""  # "" (ask on /start) | "ru" | "en"
+    telegram_snap_auto_open: bool = True
     maintenance_items: List[Dict[str, Any]] = field(
         default_factory=lambda: [dict(m) for m in DEFAULT_MAINTENANCE_ITEMS]
     )
@@ -172,6 +175,9 @@ class OrcaCubicConfig:
             "notify_on_finish": self.notify_on_finish,
             "notify_on_pause": self.notify_on_pause,
             "notify_on_error": self.notify_on_error,
+            "telegram_bot_enabled": self.telegram_bot_enabled,
+            "telegram_bot_lang": self.telegram_bot_lang,
+            "telegram_snap_auto_open": self.telegram_snap_auto_open,
             "maintenance_items": validate_maintenance_items(self.maintenance_items),
         }
 
@@ -226,6 +232,10 @@ def load_config(path: Path = DEFAULT_CONFIG_PATH) -> OrcaCubicConfig:
             cfg.notify_on_finish = bool(raw.get("notify_on_finish", True))
             cfg.notify_on_pause = bool(raw.get("notify_on_pause", True))
             cfg.notify_on_error = bool(raw.get("notify_on_error", True))
+            cfg.telegram_bot_enabled = bool(raw.get("telegram_bot_enabled", False))
+            tg_lang = str(raw.get("telegram_bot_lang", "") or "").strip().lower()
+            cfg.telegram_bot_lang = tg_lang if tg_lang in ("en", "ru") else ""
+            cfg.telegram_snap_auto_open = bool(raw.get("telegram_snap_auto_open", True))
             if "maintenance_items" in raw:
                 cfg.maintenance_items = validate_maintenance_items(raw.get("maintenance_items"))
         except (OSError, ValueError, TypeError):
