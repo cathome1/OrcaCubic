@@ -7,7 +7,7 @@
 # name = "OrcaCubic (Anycubic Cloud)"
 # description = "Remote printing, live dashboard, WebRTC camera & timelapses for Anycubic Cloud FDM printers"
 # author = "cathome1"
-# version = "1.4.1"
+# version = "1.4.2"
 # ///
 
 """OrcaSlicer 2.5+ plugin for Anycubic Cloud (all Anycubic Cloud FDM printers)."""
@@ -1208,7 +1208,7 @@ _PAGE_HTML = """<!DOCTYPE html>
   .hero-title { margin: 0; font-size: 18px; font-weight: 700; line-height: 1.25; word-break: break-word; }
   .stats-grid {
     display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 8px;
     margin-top: 12px;
   }
@@ -1629,58 +1629,6 @@ _PAGE_HTML = """<!DOCTYPE html>
                 </div>
               </div>
             </div>
-
-            <div class="card" id="tempChartCard">
-              <div class="row" style="justify-content:space-between; margin-bottom:8px;">
-                <h3 style="margin:0;" data-i18n="temp_chart_title">Temperature History</h3>
-                <div id="tempChartLegend" class="row tabular" style="gap:10px; font-size:11px; color:var(--muted);"></div>
-              </div>
-              <canvas id="tempChartCanvas" width="440" height="140" style="width:100%; height:140px; display:block; border-radius:8px; background:var(--bg); border:1px solid var(--border);"></canvas>
-            </div>
-
-            <div id="aceBoxCard" class="card" style="display:none;">
-              <div class="row" style="justify-content:space-between; margin-bottom:10px;">
-                <h3 style="margin:0;" data-i18n="ace_title">ACE Pro / Filament</h3>
-                <span id="aceDryingBadge" class="sub tabular" style="font-size:12px;"></span>
-              </div>
-              <div id="aceSlotsGrid" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(110px, 1fr)); gap:8px;"></div>
-              <div id="aceSlotEditor" style="display:none; margin-top:10px; padding:10px; border-radius:8px; background:var(--surface); border:1px solid var(--border);">
-                <div class="row" style="gap:8px; justify-content:space-between;">
-                  <strong id="aceEditSlotLabel" style="font-size:12px;">#1</strong>
-                  <select id="aceEditMat" style="min-width:110px; padding:4px 8px; font-size:12px;">
-                    <option value="PLA">PLA</option>
-                    <option value="PLA+">PLA+</option>
-                    <option value="PETG">PETG</option>
-                    <option value="ABS">ABS</option>
-                    <option value="ASA">ASA</option>
-                    <option value="TPU">TPU</option>
-                    <option value="PETG-CF">PETG-CF</option>
-                  </select>
-                  <input id="aceEditColor" type="color" value="#00b894" style="width:36px; height:28px; padding:2px; border-radius:6px; border:1px solid var(--border); background:var(--bg); cursor:pointer;" />
-                  <button class="sm" data-i18n="btn_save" onclick="saveAceSlot()">Save</button>
-                  <button class="secondary sm" onclick="closeAceSlotEditor()">✕</button>
-                </div>
-              </div>
-              <div id="aceDryControls" style="margin-top:12px; padding-top:12px; border-top:1px solid var(--border);">
-                <div class="row" style="justify-content:space-between; margin-bottom:8px;">
-                  <span class="sub" style="font-weight:600; color:var(--text);" data-i18n="ace_dry_title">Filament Drying</span>
-                  <div class="row" style="gap:6px;">
-                    <button class="secondary sm" onclick="setAceDryPreset(45, 240)">PLA 45°C</button>
-                    <button class="secondary sm" onclick="setAceDryPreset(55, 240)">PETG 55°C</button>
-                    <button class="secondary sm" onclick="setAceDryPreset(55, 360)">ABS 55°C</button>
-                  </div>
-                </div>
-                <div class="row" style="gap:8px;">
-                  <input id="aceDryTemp" class="thermal-input" type="number" min="35" max="55" step="1" value="45" style="width:68px;" />
-                  <span class="sub">°C</span>
-                  <input id="aceDryDur" class="thermal-input" type="number" min="30" max="1440" step="30" value="240" style="width:76px;" />
-                  <span class="sub" data-i18n="ace_dry_min">min</span>
-                  <span style="flex:1;"></span>
-                  <button id="btnAceDryStart" class="sm" data-i18n="ace_dry_start" onclick="startAceDry()">Start Dry</button>
-                  <button id="btnAceDryStop" class="danger sm" style="display:none;" data-i18n="ace_dry_stop" onclick="stopAceDry()">Stop Dry</button>
-                </div>
-              </div>
-            </div>
           </div>
 
           <div class="dash-col">
@@ -1748,6 +1696,59 @@ _PAGE_HTML = """<!DOCTYPE html>
                     <button class="secondary sm" data-i18n="btn_save" onclick="saveTimelapseDir()">Save</button>
                   </div>
                 </details>
+              </div>
+            </div>
+
+            <div class="card" id="tempChartCard">
+              <div class="row" style="justify-content:space-between; margin-bottom:8px;">
+                <h3 style="margin:0;" data-i18n="temp_chart_title">Temperature History</h3>
+                <div id="tempChartLegend" class="row tabular" style="gap:10px; font-size:11px; color:var(--muted);"></div>
+              </div>
+              <canvas id="tempChartCanvas" width="440" height="140" style="width:100%; height:140px; display:block; border-radius:8px; background:var(--bg); border:1px solid var(--border);"></canvas>
+            </div>
+
+            <div id="aceBoxCard" class="card" style="display:none;">
+              <div class="row" style="justify-content:space-between; margin-bottom:10px;">
+                <h3 style="margin:0;" data-i18n="ace_title">ACE Pro / Filament</h3>
+                <span id="aceDryingBadge" class="sub tabular" style="font-size:12px;"></span>
+              </div>
+              <div id="aceSlotsGrid" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(110px, 1fr)); gap:8px;"></div>
+              <div id="aceSlotEditor" style="display:none; margin-top:10px; padding:10px; border-radius:8px; background:var(--surface); border:1px solid var(--border);">
+                <div class="row" style="gap:8px; justify-content:space-between;">
+                  <strong id="aceEditSlotLabel" style="font-size:12px;">#1</strong>
+                  <select id="aceEditMat" style="min-width:110px; padding:4px 8px; font-size:12px;">
+                    <option value="PLA">PLA</option>
+                    <option value="PLA+">PLA+</option>
+                    <option value="PETG">PETG</option>
+                    <option value="ABS">ABS</option>
+                    <option value="ASA">ASA</option>
+                    <option value="TPU">TPU</option>
+                    <option value="PETG-CF">PETG-CF</option>
+                  </select>
+                  <input id="aceEditColor" type="color" value="#00b894" style="width:36px; height:28px; padding:2px; border-radius:6px; border:1px solid var(--border); background:var(--bg); cursor:pointer;" />
+                  <button class="sm" data-i18n="btn_save" onclick="saveAceSlot()">Save</button>
+                  <button class="secondary sm" onclick="closeAceSlotEditor()">✕</button>
+                </div>
+              </div>
+              <div id="aceDryControls" style="margin-top:12px; padding-top:12px; border-top:1px solid var(--border);">
+                <div class="row" style="justify-content:space-between; margin-bottom:8px;">
+                  <span class="sub" style="font-weight:600; color:var(--text);" data-i18n="ace_dry_title">Filament Drying</span>
+                  <div class="row" style="gap:6px;">
+                    <button class="secondary sm" onclick="setAceDryPreset(45, 240)">PLA 45°C</button>
+                    <button class="secondary sm" onclick="setAceDryPreset(55, 240)">PETG 55°C</button>
+                    <button class="secondary sm" onclick="setAceDryPreset(55, 360)">ABS 55°C</button>
+                  </div>
+                </div>
+                <div class="row" style="gap:8px; flex-wrap:wrap;">
+                  <select id="aceDryBoxSelect" style="display:none; min-width:118px; padding:4px 8px; font-size:12px;" onchange="updateAceDryButtons()"></select>
+                  <input id="aceDryTemp" class="thermal-input" type="number" min="35" max="55" step="1" value="45" style="width:68px;" />
+                  <span class="sub">°C</span>
+                  <input id="aceDryDur" class="thermal-input" type="number" min="30" max="1440" step="30" value="240" style="width:76px;" />
+                  <span class="sub" data-i18n="ace_dry_min">min</span>
+                  <span style="flex:1;"></span>
+                  <button id="btnAceDryStart" class="sm" data-i18n="ace_dry_start" onclick="startAceDry()">Start Dry</button>
+                  <button id="btnAceDryStop" class="danger sm" style="display:none;" data-i18n="ace_dry_stop" onclick="stopAceDry()">Stop Dry</button>
+                </div>
               </div>
             </div>
           </div>
@@ -2233,6 +2234,7 @@ _PAGE_HTML = """<!DOCTYPE html>
       ace_dry_start: 'Start Dry',
       ace_dry_stop: 'Stop Dry',
       ace_dry_min: 'min',
+      ace_dry_all: 'All ACE Pro',
       task_opts_title: 'Print start options (Kobra 3 / S1 / X)',
       chk_task_auto_level: 'Auto bed leveling',
       chk_task_ai_detect: 'AI spaghetti detection',
@@ -2489,6 +2491,7 @@ _PAGE_HTML = """<!DOCTYPE html>
       ace_dry_start: 'Запустить сушку',
       ace_dry_stop: 'Остановить сушку',
       ace_dry_min: 'мин',
+      ace_dry_all: 'Все ACE Pro',
       task_opts_title: 'Опции старта печати (Kobra 3 / S1 / X)',
       chk_task_auto_level: 'Автокалибровка стола',
       chk_task_ai_detect: 'AI-контроль печати',
@@ -2838,13 +2841,41 @@ _PAGE_HTML = """<!DOCTYPE html>
     if (tEl) tEl.value = String(temp);
     if (dEl) dEl.value = String(dur);
   }
+  let _aceBoxesCache = [];
+  function _selectedAceDryBoxId() {
+    const sel = document.getElementById('aceDryBoxSelect');
+    if (sel && sel.style.display !== 'none' && sel.value !== '') {
+      return parseInt(sel.value, 10);
+    }
+    if (_aceBoxesCache.length && _aceBoxesCache[0] && _aceBoxesCache[0].id !== undefined) {
+      return Number(_aceBoxesCache[0].id);
+    }
+    return 0;
+  }
+  function updateAceDryButtons() {
+    const btnDryStart = document.getElementById('btnAceDryStart');
+    const btnDryStop = document.getElementById('btnAceDryStop');
+    if (!btnDryStart || !btnDryStop) return;
+    const boxes = _aceBoxesCache || [];
+    const targetId = _selectedAceDryBoxId();
+    if (targetId === -1 && boxes.length > 1) {
+      const dryCount = boxes.filter(function(b) { return b && b.drying_status && Number(b.drying_status.status || 0) > 0; }).length;
+      btnDryStart.style.display = dryCount < boxes.length ? '' : 'none';
+      btnDryStop.style.display = dryCount > 0 ? '' : 'none';
+      return;
+    }
+    const match = boxes.find(function(b, bi) { return Number(b && b.id !== undefined ? b.id : bi) === targetId; }) || boxes[0];
+    const isDrying = !!(match && match.drying_status && Number(match.drying_status.status || 0) > 0);
+    btnDryStart.style.display = isDrying ? 'none' : '';
+    btnDryStop.style.display = isDrying ? '' : 'none';
+  }
   function startAceDry() {
     const tVal = parseInt((document.getElementById('aceDryTemp') || {}).value, 10) || 45;
     const dVal = parseInt((document.getElementById('aceDryDur') || {}).value, 10) || 240;
-    send({action: 'ace_dry_start', temp: Math.max(35, Math.min(55, tVal)), duration_min: Math.max(30, Math.min(1440, dVal)), box_id: 0});
+    send({action: 'ace_dry_start', temp: Math.max(35, Math.min(55, tVal)), duration_min: Math.max(30, Math.min(1440, dVal)), box_id: _selectedAceDryBoxId()});
   }
   function stopAceDry() {
-    send({action: 'ace_dry_stop', box_id: 0});
+    send({action: 'ace_dry_stop', box_id: _selectedAceDryBoxId()});
   }
   function saveTaskSettings() {
     function chk(id, def) {
@@ -3864,7 +3895,8 @@ _PAGE_HTML = """<!DOCTYPE html>
       if (ds && Number(ds.status || 0) > 0) {
         const rem = Number(ds.remain_time || 0);
         const tgt = Number(ds.target_temp || 0);
-        dryParts.push(t('ace_drying') + (tgt ? (' ' + tgt + '°C') : '') + (rem ? (' · ' + rem + ' ' + t('min_short')) : ''));
+        const pref = boxes.length > 1 ? ('ACE #' + (bi + 1) + ': ') : '';
+        dryParts.push(pref + t('ace_drying') + (tgt ? (' ' + tgt + '°C') : '') + (rem ? (' · ' + rem + ' ' + t('min_short')) : ''));
       } else if (temp) {
         dryParts.push((boxes.length > 1 ? ('ACE #' + (bi + 1) + ' ') : '') + temp);
       }
@@ -3896,11 +3928,24 @@ _PAGE_HTML = """<!DOCTYPE html>
     });
     if (badge) badge.textContent = dryParts.join(' · ');
     grid.innerHTML = html.join('');
-    const isDrying = boxes.some(function(b) { return b && b.drying_status && Number(b.drying_status.status || 0) > 0; });
-    const btnDryStart = document.getElementById('btnAceDryStart');
-    const btnDryStop = document.getElementById('btnAceDryStop');
-    if (btnDryStart) btnDryStart.style.display = isDrying ? 'none' : '';
-    if (btnDryStop) btnDryStop.style.display = isDrying ? '' : 'none';
+    _aceBoxesCache = boxes;
+    const selBox = document.getElementById('aceDryBoxSelect');
+    if (selBox) {
+      if (boxes.length > 1) {
+        const prevVal = selBox.value;
+        const opts = ['<option value="-1">' + escapeHtml(t('ace_dry_all')) + ' (' + boxes.length + ')</option>'];
+        boxes.forEach(function(b, bi) {
+          const bid = b && b.id !== undefined ? Number(b.id) : bi;
+          opts.push('<option value="' + bid + '">ACE #' + (bi + 1) + '</option>');
+        });
+        selBox.innerHTML = opts.join('');
+        selBox.value = (prevVal && Array.from(selBox.options).some(function(o) { return o.value === prevVal; })) ? prevVal : '-1';
+        selBox.style.display = '';
+      } else {
+        selBox.style.display = 'none';
+      }
+    }
+    updateAceDryButtons();
   }
   let _aceEditTarget = null;
   function openAceSlotEditor(boxId, slotIdx, mat, hexCol) {
@@ -6727,17 +6772,31 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
                 try:
                     client = AnycubicCloudClient(token=cfg.token)
                     printer = _resolve_target_printer(client, cfg)
-                    model_id = None
-                    if printer.multi_color_box:
-                        for b in printer.multi_color_box:
-                            if int(b.get("id") or 0) == box_id and b.get("model_id") is not None:
+                    boxes = list(printer.multi_color_box or [])
+                    if box_id == -1 and boxes:
+                        for bi, b in enumerate(boxes):
+                            bid = int(b.get("id") if b.get("id") is not None else bi)
+                            mid = int(b["model_id"]) if b.get("model_id") is not None else None
+                            client.start_ace_drying(printer.printer_id, temp=temp, duration_min=dur, box_id=bid, model_id=mid)
+                        n_msg = self._tr(
+                            f"ACE Pro drying started on all {len(boxes)} units ({temp}°C, {dur} min).",
+                            f"Сушка запущена на всех {len(boxes)} ACE Pro ({temp}°C, {dur} мин).",
+                            cfg,
+                        )
+                    else:
+                        target_bid = max(0, box_id)
+                        model_id = None
+                        for b in boxes:
+                            if int(b.get("id") or 0) == target_bid and b.get("model_id") is not None:
                                 model_id = int(b["model_id"])
                                 break
-                    client.start_ace_drying(printer.printer_id, temp=temp, duration_min=dur, box_id=box_id, model_id=model_id)
-                    self._refresh_printers_sync(
-                        cfg,
-                        notice=self._tr(f"ACE Pro drying started ({temp}°C, {dur} min).", f"Сушка ACE Pro запущена ({temp}°C, {dur} мин).", cfg),
-                    )
+                        client.start_ace_drying(printer.printer_id, temp=temp, duration_min=dur, box_id=target_bid, model_id=model_id)
+                        n_msg = self._tr(
+                            f"ACE Pro drying started ({temp}°C, {dur} min).",
+                            f"Сушка ACE Pro запущена ({temp}°C, {dur} мин).",
+                            cfg,
+                        )
+                    self._refresh_printers_sync(cfg, notice=n_msg)
                 except AnycubicError as exc:
                     self._emit_state(cfg=cfg, error=str(exc))
 
@@ -6755,11 +6814,20 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
                 try:
                     client = AnycubicCloudClient(token=cfg.token)
                     printer = _resolve_target_printer(client, cfg)
-                    client.stop_ace_drying(printer.printer_id, box_id=box_id)
-                    self._refresh_printers_sync(
-                        cfg,
-                        notice=self._tr("ACE Pro drying stopped.", "Сушка ACE Pro остановлена.", cfg),
-                    )
+                    boxes = list(printer.multi_color_box or [])
+                    if box_id == -1 and boxes:
+                        for bi, b in enumerate(boxes):
+                            bid = int(b.get("id") if b.get("id") is not None else bi)
+                            client.stop_ace_drying(printer.printer_id, box_id=bid)
+                        n_msg = self._tr(
+                            f"ACE Pro drying stopped on all {len(boxes)} units.",
+                            f"Сушка остановлена на всех {len(boxes)} ACE Pro.",
+                            cfg,
+                        )
+                    else:
+                        client.stop_ace_drying(printer.printer_id, box_id=max(0, box_id))
+                        n_msg = self._tr("ACE Pro drying stopped.", "Сушка ACE Pro остановлена.", cfg)
+                    self._refresh_printers_sync(cfg, notice=n_msg)
                 except AnycubicError as exc:
                     self._emit_state(cfg=cfg, error=str(exc))
 
