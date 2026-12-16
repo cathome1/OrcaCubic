@@ -1180,7 +1180,7 @@ class TestSSLContextAudit(unittest.TestCase):
     def test_v130_config_preheat_maintenance_and_masked_notifications(self) -> None:
         import orcacubic
 
-        self.assertEqual(orcacubic.__version__, "1.4.2")
+        self.assertEqual(orcacubic.__version__, "1.4.3")
         with tempfile.TemporaryDirectory() as tmp:
             cfg_path = Path(tmp) / "config.json"
             cfg = OrcaCubicConfig(
@@ -1419,6 +1419,109 @@ class TestSSLContextAudit(unittest.TestCase):
                     }
                 )
                 self.assertTrue(any("do:stop" in json.dumps(p) for m, p in sent_calls if m == "editMessageText"))
+
+    def test_kobra_x_rack_ams_box_mapping_and_set_slot(self) -> None:
+        from orcacubic.client import build_ams_box_mapping
+        from orcacubic.telegram_bot import OrcaCubicTelegramBot
+
+        rack_box = {
+            "id": -1,
+            "slots": [
+                {"index": 0, "type": "PLA", "color": [255, 0, 0], "status": 5},
+                {"index": 1, "type": "PETG", "color": [0, 255, 0], "status": 5},
+                {"index": 2, "type": "ABS", "color": [0, 0, 255], "status": 5},
+                {"index": 3, "type": "TPU", "color": [255, 255, 0], "status": 5},
+            ],
+        }
+        ace_0 = {
+            "id": 0,
+            "slots": [
+                {"index": 0, "type": "PLA", "color": [10, 10, 10], "status": 5},
+                {"index": 1, "type": "PETG", "color": [20, 20, 20], "status": 5},
+                {"index": 2, "type": "ASA", "color": [30, 30, 30], "status": 5},
+                {"index": 3, "type": "PLA", "color": [40, 40, 40], "status": 5},
+            ],
+        }
+        ace_1 = {
+            "id": 1,
+            "slots": [
+                {"index": 0, "type": "PA", "color": [50, 50, 50], "status": 5},
+            ],
+        }
+
+        # 1. Rack-only Kobra X (no external ACE): slots 0..3 -> wire ams_index 0..3
+        paint_rack = [
+            {"paint_index": 0, "material_type": "TPU", "paint_color": [250, 250, 5]},
+            {"paint_index": 1, "material_type": "PLA", "paint_color": [250, 5, 5]},
+        ]
+        m_rack = build_ams_box_mapping(paint_rack, [rack_box])
+        self.assertEqual([m["ams_index"] for m in m_rack], [3, 0])
+        self.assertEqual([m["ams_color"] for m in m_rack], [[255, 255, 0], [255, 0, 0]])
+        self.assertTrue(all(0 <= m["ams_index"] <= 3 for m in m_rack))
+
+        # 2. Kobra X + 1 external ACE: internal rack slot index 3 is reserved feed & skipped;
+        #    internal slots 0..2 -> -4..-2, ACE 0 slots 0..3 -> 0..3
+        paint_with_ace = [
+            {"paint_index": 0, "material_type": "TPU", "paint_color": [255, 255, 0]},  # rack slot 3 skipped -> fallback match
+            {"paint_index": 1, "material_type": "ABS", "paint_color": [0, 0, 255]},    # rack slot 2 -> -2
+            {"paint_index": 2, "material_type": "ASA", "paint_color": [30, 30, 30]},   # ACE 0 slot 2 -> 2
+        ]
+        m_ace = build_ams_box_mapping(paint_with_ace, [rack_box, ace_0])
+        self.assertNotIn(-1, [m["ams_index"] for m in m_ace])
+        self.assertEqual(m_ace[1]["ams_index"], -2)
+        self.assertEqual(m_ace[2]["ams_index"], 2)
+
+        # 3. Kobra X + 2 external ACEs: ACE #2 slot 0 -> 4
+        m_ace2 = build_ams_box_mapping(
+            [{"paint_index": 0, "material_type": "PA", "paint_color": [50, 50, 50]}],
+            [rack_box, ace_0, ace_1],
+        )
+        self.assertEqual(m_ace2[0]["ams_index"], 4)
+
+        # 4. set_ace_slot preserves box_id=-1 and clamps < -1 to 0
+        client = AnycubicCloudClient(token="tok_12345678901234567890")
+        sent: list[dict] = []
+
+        def fake_urlopen(req, timeout=30, context=None):
+            sent.append(json.loads(req.data.decode("utf-8")))
+            return _FakeHTTPResponse({"code": 1, "data": {}})
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            client.set_ace_slot(287246, box_id=-1, slot_id=2, material_type="PETG", color_rgb=[1, 2, 3])
+            client.set_ace_slot(287246, box_id=-5, slot_id=0, material_type="PLA", color_rgb=[4, 5, 6])
+
+        self.assertEqual(sent[0]["data"]["multi_color_box"][0]["id"], -1)
+        self.assertEqual(sent[1]["data"]["multi_color_box"][0]["id"], 0)
+
+        # 5. Telegram bot _screen_ace hides drying button for rack (id=-1) and shows it for ACE (id=0)
+        cfg = OrcaCubicConfig(token="tok_12345678901234567890", telegram_bot_lang="en")
+        printers_rack = [{"printer_id": 1, "name": "Kobra X", "multi_color_box": [rack_box]}]
+        bot_rack = OrcaCubicTelegramBot(
+            load_cfg=lambda: cfg,
+            save_cfg=lambda c: None,
+            get_printers_snapshot=lambda: printers_rack,
+            refresh_printers=lambda: printers_rack,
+            request_snapshot=lambda auto_open: (None, "no_camera"),
+        )
+        txt_rack, kb_rack = bot_rack._screen_ace(cfg)
+        kb_rack_json = json.dumps(kb_rack)
+        self.assertIn("ace:sl:-1:0", kb_rack_json)
+        self.assertNotIn("ace:dry:", kb_rack_json)
+        self.assertNotIn("Drying", txt_rack)
+
+        printers_ace = [{"printer_id": 1, "name": "Kobra X", "multi_color_box": [rack_box, ace_0]}]
+        bot_ace = OrcaCubicTelegramBot(
+            load_cfg=lambda: cfg,
+            save_cfg=lambda c: None,
+            get_printers_snapshot=lambda: printers_ace,
+            refresh_printers=lambda: printers_ace,
+            request_snapshot=lambda auto_open: (None, "no_camera"),
+        )
+        txt_ace, kb_ace = bot_ace._screen_ace(cfg)
+        kb_ace_json = json.dumps(kb_ace)
+        self.assertIn("ace:dry:0", kb_ace_json)
+        self.assertNotIn("ace:dry:-1", kb_ace_json)
+        self.assertIn("Drying", txt_ace)
 
 
 if __name__ == "__main__":

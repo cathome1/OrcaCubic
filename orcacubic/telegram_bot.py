@@ -1304,11 +1304,12 @@ class OrcaCubicTelegramBot:
         rows: List[List[Dict[str, str]]] = []
         for b_idx, box in enumerate(boxes):
             box_id = int(box.get("id") if box.get("id") is not None else b_idx)
-            dry_st = box.get("drying_status") or {}
-            dry_lbl = "ON" if dry_st.get("status") else "OFF"
-            if dry_st.get("temp"):
-                dry_lbl += f" ({dry_st.get('temp')}°C)"
-            lines.append(self._t("ace_dry_status", lang, status=dry_lbl))
+            if box_id >= 0:
+                dry_st = box.get("drying_status") or {}
+                dry_lbl = "ON" if dry_st.get("status") else "OFF"
+                if dry_st.get("temp"):
+                    dry_lbl += f" ({dry_st.get('temp')}°C)"
+                lines.append(self._t("ace_dry_status", lang, status=dry_lbl))
             lines.append(self._t("ace_slot_pick", lang))
             slots = list(box.get("slots") or [])
             srow: List[Dict[str, str]] = []
@@ -1326,7 +1327,8 @@ class OrcaCubicTelegramBot:
                     srow = []
             if srow:
                 rows.append(srow)
-            rows.append([{"text": self._t("btn_drying", lang), "callback_data": f"ace:dry:{box_id}"}])
+            if box_id >= 0:
+                rows.append([{"text": self._t("btn_drying", lang), "callback_data": f"ace:dry:{box_id}"}])
 
         rows.append(
             [
@@ -2207,17 +2209,22 @@ class OrcaCubicTelegramBot:
                 _, _, bs, on_s = data.split(":")
                 box_id = int(bs)
                 pid = int(p.get("printer_id") or 0)
-                if on_s == "1":
-                    model_id = None
-                    for b in list(p.get("multi_color_box") or []):
-                        if int(b.get("id") or 0) == box_id and b.get("model_id") is not None:
-                            model_id = int(b.get("model_id"))
-                            break
-                    client.start_ace_drying(pid, box_id, self._ace_dry_temp, self._ace_dry_dur, model_id=model_id)
+                if box_id >= 0:
+                    if on_s == "1":
+                        model_id = None
+                        for b in list(p.get("multi_color_box") or []):
+                            bid = int(b.get("id") if b.get("id") is not None else 0)
+                            if bid == box_id and b.get("model_id") is not None:
+                                model_id = int(b.get("model_id"))
+                                break
+                        client.start_ace_drying(pid, box_id, self._ace_dry_temp, self._ace_dry_dur, model_id=model_id)
+                    else:
+                        client.stop_ace_drying(pid, box_id)
+                    answer_telegram_callback(token, cb_id, self._t("done_sent", lang))
+                    t_msg, kb = self._screen_ace_dry(cfg, box_id)
                 else:
-                    client.stop_ace_drying(pid, box_id)
-                answer_telegram_callback(token, cb_id, self._t("done_sent", lang))
-                t_msg, kb = self._screen_ace_dry(cfg, box_id)
+                    answer_telegram_callback(token, cb_id)
+                    t_msg, kb = self._screen_ace(cfg)
                 edit_telegram_message(token, chat_id, msg_id, t_msg, reply_markup=kb)
                 return
 

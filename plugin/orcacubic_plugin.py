@@ -7,7 +7,7 @@
 # name = "OrcaCubic (Anycubic Cloud)"
 # description = "Remote printing, live dashboard, WebRTC camera & timelapses for Anycubic Cloud FDM printers"
 # author = "cathome1"
-# version = "1.4.2"
+# version = "1.4.3"
 # ///
 
 """OrcaSlicer 2.5+ plugin for Anycubic Cloud (all Anycubic Cloud FDM printers)."""
@@ -792,9 +792,14 @@ class AnycubicPrinterAgent(orca.printer_agent.PrinterAgentBase):
                 is_delete_file=not cfg.keep_file_on_print,
                 task_settings=task_settings,
             )
+            ams_log = (
+                f" ams={[m['ams_index'] for m in ams_box_mapping]}"
+                if ams_box_mapping
+                else ""
+            )
             print(
                 f"[OrcaCubic] Job finished: printer={printer.printer_id} file_id={res.get('file_id')} "
-                f"started={res.get('started')}",
+                f"started={res.get('started')}{ams_log}",
                 file=sys.stderr,
                 flush=True,
             )
@@ -2842,13 +2847,20 @@ _PAGE_HTML = """<!DOCTYPE html>
     if (dEl) dEl.value = String(dur);
   }
   let _aceBoxesCache = [];
+  function _getDryableAceBoxes() {
+    return (_aceBoxesCache || []).filter(function(b, bi) {
+      return Number(b && b.id !== undefined ? b.id : bi) >= 0;
+    });
+  }
   function _selectedAceDryBoxId() {
     const sel = document.getElementById('aceDryBoxSelect');
     if (sel && sel.style.display !== 'none' && sel.value !== '') {
+      if (sel.value === 'all') return 'all';
       return parseInt(sel.value, 10);
     }
-    if (_aceBoxesCache.length && _aceBoxesCache[0] && _aceBoxesCache[0].id !== undefined) {
-      return Number(_aceBoxesCache[0].id);
+    const dryable = _getDryableAceBoxes();
+    if (dryable.length && dryable[0] && dryable[0].id !== undefined) {
+      return Number(dryable[0].id);
     }
     return 0;
   }
@@ -2856,9 +2868,9 @@ _PAGE_HTML = """<!DOCTYPE html>
     const btnDryStart = document.getElementById('btnAceDryStart');
     const btnDryStop = document.getElementById('btnAceDryStop');
     if (!btnDryStart || !btnDryStop) return;
-    const boxes = _aceBoxesCache || [];
+    const boxes = _getDryableAceBoxes();
     const targetId = _selectedAceDryBoxId();
-    if (targetId === -1 && boxes.length > 1) {
+    if (targetId === 'all' && boxes.length > 1) {
       const dryCount = boxes.filter(function(b) { return b && b.drying_status && Number(b.drying_status.status || 0) > 0; }).length;
       btnDryStart.style.display = dryCount < boxes.length ? '' : 'none';
       btnDryStop.style.display = dryCount > 0 ? '' : 'none';
@@ -3887,19 +3899,24 @@ _PAGE_HTML = """<!DOCTYPE html>
       return;
     }
     card.style.display = 'block';
+    const dryableBoxes = boxes.filter(function(b, bi) {
+      return Number(b && b.id !== undefined ? b.id : bi) >= 0;
+    });
     const dryParts = [];
-    const html = [];
-    boxes.forEach(function(box, bi) {
+    dryableBoxes.forEach(function(box, bi) {
       const temp = box.temp !== undefined && box.temp !== null ? (Math.round(box.temp) + '°C') : '';
       const ds = box.drying_status || {};
       if (ds && Number(ds.status || 0) > 0) {
         const rem = Number(ds.remain_time || 0);
         const tgt = Number(ds.target_temp || 0);
-        const pref = boxes.length > 1 ? ('ACE #' + (bi + 1) + ': ') : '';
+        const pref = dryableBoxes.length > 1 ? ('ACE #' + (bi + 1) + ': ') : '';
         dryParts.push(pref + t('ace_drying') + (tgt ? (' ' + tgt + '°C') : '') + (rem ? (' · ' + rem + ' ' + t('min_short')) : ''));
       } else if (temp) {
-        dryParts.push((boxes.length > 1 ? ('ACE #' + (bi + 1) + ' ') : '') + temp);
+        dryParts.push((dryableBoxes.length > 1 ? ('ACE #' + (bi + 1) + ' ') : '') + temp);
       }
+    });
+    const html = [];
+    boxes.forEach(function(box, bi) {
       const slots = Array.isArray(box.slots) ? box.slots : [];
       slots.forEach(function(sl, si) {
         const idx = sl.index !== undefined ? Number(sl.index) : si;
@@ -3915,11 +3932,12 @@ _PAGE_HTML = """<!DOCTYPE html>
           ? ('#' + sl.color.slice(0, 3).map(function(v) { return Math.max(0, Math.min(255, Number(v) || 0)).toString(16).padStart(2, '0'); }).join(''))
           : '#00b894';
         const boxId = box.id !== undefined ? Number(box.id) : bi;
+        const displayNum = bi * 4 + idx + 1;
         html.push(
-          '<div class="stat" style="display:flex;align-items:center;gap:8px;padding:8px 10px;cursor:pointer;" onclick="openAceSlotEditor(' + boxId + ',' + idx + ',\\'' + escapeHtml(mat || 'PLA') + '\\',\\'' + hexCol + '\\')">' +
+          '<div class="stat" style="display:flex;align-items:center;gap:8px;padding:8px 10px;cursor:pointer;" onclick="openAceSlotEditor(' + boxId + ',' + idx + ',\\'' + escapeHtml(mat || 'PLA') + '\\',\\'' + hexCol + '\\',' + displayNum + ')">' +
           swatch +
           '<div style="min-width:0;">' +
-          '<div class="stat-label">#' + (bi * 4 + idx + 1) + ' ✎</div>' +
+          '<div class="stat-label">#' + displayNum + ' ✎</div>' +
           '<div style="font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' +
           escapeHtml(empty ? t('ace_slot_empty') : (mat || 'Filament')) +
           '</div></div></div>'
@@ -3929,17 +3947,19 @@ _PAGE_HTML = """<!DOCTYPE html>
     if (badge) badge.textContent = dryParts.join(' · ');
     grid.innerHTML = html.join('');
     _aceBoxesCache = boxes;
+    const dryCtrl = document.getElementById('aceDryControls');
+    if (dryCtrl) dryCtrl.style.display = dryableBoxes.length > 0 ? '' : 'none';
     const selBox = document.getElementById('aceDryBoxSelect');
     if (selBox) {
-      if (boxes.length > 1) {
+      if (dryableBoxes.length > 1) {
         const prevVal = selBox.value;
-        const opts = ['<option value="-1">' + escapeHtml(t('ace_dry_all')) + ' (' + boxes.length + ')</option>'];
-        boxes.forEach(function(b, bi) {
+        const opts = ['<option value="all">' + escapeHtml(t('ace_dry_all')) + ' (' + dryableBoxes.length + ')</option>'];
+        dryableBoxes.forEach(function(b, bi) {
           const bid = b && b.id !== undefined ? Number(b.id) : bi;
           opts.push('<option value="' + bid + '">ACE #' + (bi + 1) + '</option>');
         });
         selBox.innerHTML = opts.join('');
-        selBox.value = (prevVal && Array.from(selBox.options).some(function(o) { return o.value === prevVal; })) ? prevVal : '-1';
+        selBox.value = (prevVal && Array.from(selBox.options).some(function(o) { return o.value === prevVal; })) ? prevVal : 'all';
         selBox.style.display = '';
       } else {
         selBox.style.display = 'none';
@@ -3948,13 +3968,13 @@ _PAGE_HTML = """<!DOCTYPE html>
     updateAceDryButtons();
   }
   let _aceEditTarget = null;
-  function openAceSlotEditor(boxId, slotIdx, mat, hexCol) {
+  function openAceSlotEditor(boxId, slotIdx, mat, hexCol, displayNum) {
     _aceEditTarget = { box_id: boxId, slot_id: slotIdx };
     const ed = document.getElementById('aceSlotEditor');
     const lbl = document.getElementById('aceEditSlotLabel');
     const matEl = document.getElementById('aceEditMat');
     const colEl = document.getElementById('aceEditColor');
-    if (lbl) lbl.textContent = '#' + (boxId * 4 + slotIdx + 1);
+    if (lbl) lbl.textContent = '#' + (displayNum !== undefined ? displayNum : (boxId < 0 ? (slotIdx + 1) : (boxId * 4 + slotIdx + 1)));
     if (matEl) matEl.value = mat || 'PLA';
     if (colEl) colEl.value = hexCol || '#00b894';
     if (ed) ed.style.display = 'block';
@@ -6765,7 +6785,8 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
                 return
             temp = max(35, min(55, int(data.get("temp") or 45)))
             dur = max(30, min(1440, int(data.get("duration_min") or 240)))
-            box_id = int(data.get("box_id") or 0)
+            raw_box_id = data.get("box_id")
+            is_all = raw_box_id in ("all", -1, "-1")
             self._emit_state(cfg=cfg, info=self._tr("Starting ACE Pro drying...", "Запуск сушки ACE Pro...", cfg))
 
             def _do_dry_start() -> None:
@@ -6773,21 +6794,37 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
                     client = AnycubicCloudClient(token=cfg.token)
                     printer = _resolve_target_printer(client, cfg)
                     boxes = list(printer.multi_color_box or [])
-                    if box_id == -1 and boxes:
-                        for bi, b in enumerate(boxes):
+                    dryable_boxes = [
+                        (bi, b)
+                        for bi, b in enumerate(boxes)
+                        if int(b.get("id") if b.get("id") is not None else bi) >= 0
+                    ]
+                    if not dryable_boxes:
+                        self._emit_state(
+                            cfg=cfg,
+                            error=self._tr(
+                                "Filament drying requires an ACE Pro unit.",
+                                "Сушка филамента доступна только для ACE Pro.",
+                                cfg,
+                            ),
+                        )
+                        return
+                    if is_all:
+                        for bi, b in dryable_boxes:
                             bid = int(b.get("id") if b.get("id") is not None else bi)
                             mid = int(b["model_id"]) if b.get("model_id") is not None else None
                             client.start_ace_drying(printer.printer_id, temp=temp, duration_min=dur, box_id=bid, model_id=mid)
                         n_msg = self._tr(
-                            f"ACE Pro drying started on all {len(boxes)} units ({temp}°C, {dur} min).",
-                            f"Сушка запущена на всех {len(boxes)} ACE Pro ({temp}°C, {dur} мин).",
+                            f"ACE Pro drying started on all {len(dryable_boxes)} units ({temp}°C, {dur} min).",
+                            f"Сушка запущена на всех {len(dryable_boxes)} ACE Pro ({temp}°C, {dur} мин).",
                             cfg,
                         )
                     else:
-                        target_bid = max(0, box_id)
+                        target_bid = max(0, int(raw_box_id or 0))
                         model_id = None
-                        for b in boxes:
-                            if int(b.get("id") or 0) == target_bid and b.get("model_id") is not None:
+                        for bi, b in dryable_boxes:
+                            bid = int(b.get("id") if b.get("id") is not None else bi)
+                            if bid == target_bid and b.get("model_id") is not None:
                                 model_id = int(b["model_id"])
                                 break
                         client.start_ace_drying(printer.printer_id, temp=temp, duration_min=dur, box_id=target_bid, model_id=model_id)
@@ -6807,7 +6844,8 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
             cfg = load_config(path=_CONFIG_FILE)
             if not cfg.token:
                 return
-            box_id = int(data.get("box_id") or 0)
+            raw_box_id = data.get("box_id")
+            is_all = raw_box_id in ("all", -1, "-1")
             self._emit_state(cfg=cfg, info=self._tr("Stopping ACE Pro drying...", "Остановка сушки ACE Pro...", cfg))
 
             def _do_dry_stop() -> None:
@@ -6815,17 +6853,32 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
                     client = AnycubicCloudClient(token=cfg.token)
                     printer = _resolve_target_printer(client, cfg)
                     boxes = list(printer.multi_color_box or [])
-                    if box_id == -1 and boxes:
-                        for bi, b in enumerate(boxes):
+                    dryable_boxes = [
+                        (bi, b)
+                        for bi, b in enumerate(boxes)
+                        if int(b.get("id") if b.get("id") is not None else bi) >= 0
+                    ]
+                    if not dryable_boxes:
+                        self._emit_state(
+                            cfg=cfg,
+                            error=self._tr(
+                                "Filament drying requires an ACE Pro unit.",
+                                "Сушка филамента доступна только для ACE Pro.",
+                                cfg,
+                            ),
+                        )
+                        return
+                    if is_all:
+                        for bi, b in dryable_boxes:
                             bid = int(b.get("id") if b.get("id") is not None else bi)
                             client.stop_ace_drying(printer.printer_id, box_id=bid)
                         n_msg = self._tr(
-                            f"ACE Pro drying stopped on all {len(boxes)} units.",
-                            f"Сушка остановлена на всех {len(boxes)} ACE Pro.",
+                            f"ACE Pro drying stopped on all {len(dryable_boxes)} units.",
+                            f"Сушка остановлена на всех {len(dryable_boxes)} ACE Pro.",
                             cfg,
                         )
                     else:
-                        client.stop_ace_drying(printer.printer_id, box_id=max(0, box_id))
+                        client.stop_ace_drying(printer.printer_id, box_id=max(0, int(raw_box_id or 0)))
                         n_msg = self._tr("ACE Pro drying stopped.", "Сушка ACE Pro остановлена.", cfg)
                     self._refresh_printers_sync(cfg, notice=n_msg)
                 except AnycubicError as exc:
@@ -7066,8 +7119,8 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
             cfg = load_config(path=_CONFIG_FILE)
             if not cfg.token:
                 return
-            box_id = int(data.get("box_id") or 0)
-            slot_id = int(data.get("slot_id") or 0)
+            box_id = int(data["box_id"]) if data.get("box_id") is not None else 0
+            slot_id = int(data["slot_id"]) if data.get("slot_id") is not None else 0
             mat = str(data.get("material_type") or "PLA").strip() or "PLA"
             raw_rgb = data.get("color_rgb")
             rgb = [int(c) for c in raw_rgb[:3]] if isinstance(raw_rgb, list) and len(raw_rgb) >= 3 else [0, 184, 148]
@@ -7084,11 +7137,12 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
                         material_type=mat,
                         color_rgb=rgb,
                     )
+                    disp_slot = (slot_id + 1) if box_id < 0 else (box_id * 4 + slot_id + 1)
                     self._refresh_printers_sync(
                         cfg,
                         notice=self._tr(
-                            f"ACE Pro slot #{box_id * 4 + slot_id + 1} updated ({mat}).",
-                            f"Слот ACE Pro #{box_id * 4 + slot_id + 1} обновлён ({mat}).",
+                            f"ACE Pro slot #{disp_slot} updated ({mat}).",
+                            f"Слот ACE Pro #{disp_slot} обновлён ({mat}).",
                             cfg,
                         ),
                     )

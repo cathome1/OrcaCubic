@@ -202,6 +202,12 @@ def build_ams_box_mapping(
     if not paint_info or not multi_color_box:
         return []
 
+    has_external_ace = any(
+        _to_int(b.get("id"), i) >= 0
+        for i, b in enumerate(multi_color_box)
+        if isinstance(b, dict)
+    )
+
     ace_slots: List[Dict[str, Any]] = []
     for box_idx, box in enumerate(multi_color_box):
         if not isinstance(box, dict):
@@ -218,9 +224,16 @@ def build_ams_box_mapping(
             if slot_status == 0 or not mat_raw:
                 continue
             slot_index = _to_int(slot.get("index"), s_idx)
+            if box_id < 0 and has_external_ace and slot_index == 3:
+                continue
+            wire_ams_index = (
+                slot_index
+                if (box_id < 0 and not has_external_ace)
+                else (box_id * 4 + slot_index)
+            )
             ace_slots.append(
                 {
-                    "ams_index": box_id * 4 + slot_index,
+                    "ams_index": wire_ams_index,
                     "mat": mat_raw.upper(),
                     "color": _normalize_rgb(slot.get("color")),
                 }
@@ -1546,6 +1559,8 @@ class AnycubicCloudClient:
         """Update material type and RGB color for an ACE Pro slot (order_id=1211)."""
         mat = str(material_type or "PLA").strip() or "PLA"
         rgb = _normalize_rgb(color_rgb)
+        bid = int(box_id)
+        payload_box_id = bid if bid >= -1 else 0
         return self._request_json(
             "POST",
             EP_SEND_ORDER,
@@ -1556,7 +1571,7 @@ class AnycubicCloudClient:
                 "data": {
                     "multi_color_box": [
                         {
-                            "id": max(0, int(box_id)),
+                            "id": payload_box_id,
                             "slots": [
                                 {
                                     "color": rgb,
