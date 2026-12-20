@@ -1315,7 +1315,15 @@ class OrcaCubicTelegramBot:
             srow: List[Dict[str, str]] = []
             for s_idx, sl in enumerate(slots):
                 sid = int(sl.get("index") if sl.get("index") is not None else s_idx)
-                mat = str(sl.get("type") or sl.get("material_type") or "—")
+                raw_mat = str(sl.get("type") or sl.get("material_type") or "").strip()
+                edit_st = sl.get("edit_status")
+                slot_st = sl.get("status")
+                is_empty = (
+                    not raw_mat
+                    or (edit_st is not None and str(edit_st) == "2")
+                    or (slot_st is not None and str(slot_st) != "5")
+                )
+                mat = "—" if is_empty else raw_mat
                 srow.append(
                     {
                         "text": f"#{sid + 1} {mat}",

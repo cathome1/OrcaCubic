@@ -1180,7 +1180,7 @@ class TestSSLContextAudit(unittest.TestCase):
     def test_v130_config_preheat_maintenance_and_masked_notifications(self) -> None:
         import orcacubic
 
-        self.assertEqual(orcacubic.__version__, "1.4.3")
+        self.assertEqual(orcacubic.__version__, "1.4.4")
         with tempfile.TemporaryDirectory() as tmp:
             cfg_path = Path(tmp) / "config.json"
             cfg = OrcaCubicConfig(
@@ -1522,6 +1522,101 @@ class TestSSLContextAudit(unittest.TestCase):
         self.assertIn("ace:dry:0", kb_ace_json)
         self.assertNotIn("ace:dry:-1", kb_ace_json)
         self.assertIn("Drying", txt_ace)
+
+    def test_kobra_x_empty_slot_filtering_status_and_edit_status(self) -> None:
+        from orcacubic.client import build_ams_box_mapping
+        from orcacubic.telegram_bot import OrcaCubicTelegramBot
+
+        # 1. Kobra X rack: slots 0..2 empty (status=4, edit_status=2, stale material+exact color match),
+        #    ONLY slot 3 loaded (status=5, edit_status=1) -> must pick ams_index=3
+        rack_only_s4 = [
+            {
+                "id": -1,
+                "slots": [
+                    {"index": 0, "type": "PLA", "color": [255, 0, 0], "status": 4, "edit_status": 2},
+                    {"index": 1, "type": "PLA", "color": [255, 0, 0], "status": 4, "edit_status": 2},
+                    {"index": 2, "type": "PLA", "color": [255, 0, 0], "status": 4, "edit_status": 2},
+                    {"index": 3, "type": "PLA", "color": [10, 10, 10], "status": 5, "edit_status": 1},
+                ],
+            }
+        ]
+        m1 = build_ams_box_mapping(
+            [{"paint_index": 0, "material_type": "PLA", "paint_color": [255, 0, 0]}],
+            rack_only_s4,
+        )
+        self.assertEqual(len(m1), 1)
+        self.assertEqual(m1[0]["ams_index"], 3)
+
+        # 2. Kobra X rack: ONLY slot 0 loaded (status=5, edit_status=1), empty slot 2 has closer color -> must pick 0
+        rack_only_s1 = [
+            {
+                "id": -1,
+                "slots": [
+                    {"index": 0, "type": "PLA", "color": [200, 200, 200], "status": 5, "edit_status": 1},
+                    {"index": 1, "type": "PLA", "color": [0, 0, 255], "status": 4, "edit_status": 2},
+                    {"index": 2, "type": "PLA", "color": [255, 0, 0], "status": 4, "edit_status": 2},
+                    {"index": 3, "type": "PLA", "color": [0, 255, 0], "status": 4, "edit_status": 2},
+                ],
+            }
+        ]
+        m2 = build_ams_box_mapping(
+            [{"paint_index": 0, "material_type": "PLA", "paint_color": [255, 0, 0]}],
+            rack_only_s1,
+        )
+        self.assertEqual([m["ams_index"] for m in m2], [0])
+
+        # 3. Multicolor print with 2 loaded and 2 empty slots -> strictly maps to loaded slots
+        ace_mixed = [
+            {
+                "id": 0,
+                "slots": [
+                    {"index": 0, "type": "PLA", "color": [255, 0, 0], "status": 4, "edit_status": 2},
+                    {"index": 1, "type": "PLA", "color": [0, 0, 0], "status": 5, "edit_status": 0},
+                    {"index": 2, "type": "PETG", "color": [0, 255, 0], "status": 5, "edit_status": 2},  # edit_status=2 -> empty
+                    {"index": 3, "type": "PLA", "color": [255, 255, 255], "status": 5, "edit_status": 1},
+                ],
+            }
+        ]
+        m3 = build_ams_box_mapping(
+            [
+                {"paint_index": 0, "material_type": "PLA", "paint_color": [255, 0, 0]},
+                {"paint_index": 1, "material_type": "PETG", "paint_color": [0, 255, 0]},
+            ],
+            ace_mixed,
+        )
+        self.assertEqual(set(m["ams_index"] for m in m3), {1, 3})
+
+        # 4. All slots empty (status=4) -> returns []
+        all_empty = [
+            {
+                "id": -1,
+                "slots": [
+                    {"index": i, "type": "PLA", "color": [0, 0, 0], "status": 4, "edit_status": 2}
+                    for i in range(4)
+                ],
+            }
+        ]
+        self.assertEqual(
+            build_ams_box_mapping([{"paint_index": 0, "material_type": "PLA", "paint_color": [0, 0, 0]}], all_empty),
+            [],
+        )
+
+        # 5. Telegram bot _screen_ace displays "—" for empty slots and material for loaded slots
+        cfg = OrcaCubicConfig(token="tok_12345678901234567890", telegram_bot_lang="en")
+        printers = [{"printer_id": 1, "name": "Kobra X", "multi_color_box": rack_only_s1}]
+        bot = OrcaCubicTelegramBot(
+            load_cfg=lambda: cfg,
+            save_cfg=lambda c: None,
+            get_printers_snapshot=lambda: printers,
+            refresh_printers=lambda: printers,
+            request_snapshot=lambda auto_open: (None, "no_camera"),
+        )
+        _, kb = bot._screen_ace(cfg)
+        btn_texts = [btn["text"] for row in kb["inline_keyboard"] for btn in row]
+        self.assertIn("#1 PLA", btn_texts)
+        self.assertIn("#2 —", btn_texts)
+        self.assertIn("#3 —", btn_texts)
+        self.assertIn("#4 —", btn_texts)
 
 
 if __name__ == "__main__":

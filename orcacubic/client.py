@@ -194,6 +194,20 @@ def _normalize_rgb(raw: Any) -> List[int]:
     return [0, 0, 0]
 
 
+def _is_slot_loaded(slot: Dict[str, Any]) -> bool:
+    """Return True if an ACE / Kobra X rack slot physically holds a spool."""
+    mat_raw = str(slot.get("type") or slot.get("material_type") or "").strip()
+    if not mat_raw:
+        return False
+    edit_status = _to_opt_int(slot.get("edit_status"))
+    if edit_status == 2:
+        return False
+    slot_status = _to_opt_int(slot.get("status"))
+    if slot_status is not None and slot_status != 5:
+        return False
+    return True
+
+
 def build_ams_box_mapping(
     paint_info: List[Dict[str, Any]],
     multi_color_box: List[Dict[str, Any]],
@@ -219,10 +233,9 @@ def build_ams_box_mapping(
         for s_idx, slot in enumerate(slots):
             if not isinstance(slot, dict):
                 continue
-            mat_raw = str(slot.get("type") or "").strip()
-            slot_status = slot.get("status")
-            if slot_status == 0 or not mat_raw:
+            if not _is_slot_loaded(slot):
                 continue
+            mat_raw = str(slot.get("type") or slot.get("material_type") or "").strip()
             slot_index = _to_int(slot.get("index"), s_idx)
             if box_id < 0 and has_external_ace and slot_index == 3:
                 continue

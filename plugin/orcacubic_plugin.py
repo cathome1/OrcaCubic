@@ -7,7 +7,7 @@
 # name = "OrcaCubic (Anycubic Cloud)"
 # description = "Remote printing, live dashboard, WebRTC camera & timelapses for Anycubic Cloud FDM printers"
 # author = "cathome1"
-# version = "1.4.3"
+# version = "1.4.4"
 # ///
 
 """OrcaSlicer 2.5+ plugin for Anycubic Cloud (all Anycubic Cloud FDM printers)."""
@@ -762,24 +762,32 @@ class AnycubicPrinterAgent(orca.printer_agent.PrinterAgentBase):
             if cfg.task_vibration_comp:
                 task_settings["vibration_compensation"] = True
             ams_box_mapping: Optional[List[Dict[str, Any]]] = None
-            if should_start_print and cfg.ace_auto_map and printer.multi_color_box:
+            if should_start_print and cfg.ace_auto_map:
+                mcb_for_map = printer.multi_color_box
                 try:
-                    with gcode_path.open("rb") as gfp:
-                        gfp.seek(0, os.SEEK_END)
-                        size = gfp.tell()
-                        gfp.seek(max(0, size - 8192))
-                        tail_txt = gfp.read().decode("utf-8", errors="replace")
-                    for line in reversed(tail_txt.splitlines()):
-                        if line.startswith("; paint_info ="):
-                            raw_pi = line.split("=", 1)[1].strip()
-                            pi = json.loads(raw_pi)
-                            if isinstance(pi, list):
-                                mapped = build_ams_box_mapping(pi, printer.multi_color_box)
-                                if mapped:
-                                    ams_box_mapping = mapped
-                            break
-                except Exception:
-                    ams_box_mapping = None
+                    live_printer = client.get_printer_status(printer.printer_id)
+                    if live_printer.multi_color_box:
+                        mcb_for_map = live_printer.multi_color_box
+                except AnycubicError:
+                    pass
+                if mcb_for_map:
+                    try:
+                        with gcode_path.open("rb") as gfp:
+                            gfp.seek(0, os.SEEK_END)
+                            size = gfp.tell()
+                            gfp.seek(max(0, size - 8192))
+                            tail_txt = gfp.read().decode("utf-8", errors="replace")
+                        for line in reversed(tail_txt.splitlines()):
+                            if line.startswith("; paint_info ="):
+                                raw_pi = line.split("=", 1)[1].strip()
+                                pi = json.loads(raw_pi)
+                                if isinstance(pi, list):
+                                    mapped = build_ams_box_mapping(pi, mcb_for_map)
+                                    if mapped:
+                                        ams_box_mapping = mapped
+                                break
+                    except Exception:
+                        ams_box_mapping = None
             res = client.upload_and_print(
                 printer_id=printer.printer_id,
                 file_path=gcode_path,
@@ -1854,7 +1862,11 @@ _PAGE_HTML = """<!DOCTYPE html>
           <div class="row" style="margin-bottom:12px;">
             <label style="display:inline-block; padding:8px 14px; border-radius:8px; cursor:pointer; background:var(--surface); border:1px solid var(--border); font-size:13px; font-weight:600; color:var(--text);">
               <span data-i18n="cfg_load_btn">Load printer.cfg</span>
-              <input id="cfgFileInput" type="file" accept=".cfg,.txt,.conf,text/plain" style="display:none;" onchange="handleCfgFile(this)" />
+              <input id="cfgFileInput" type="file" multiple accept=".cfg,.txt,.conf,.json,text/plain,application/json" style="display:none;" onchange="handleCfgFile(this, false)" />
+            </label>
+            <label id="lblCfgMerge" style="display:none; padding:6px 12px; border-radius:8px; cursor:pointer; background:var(--surface); border:1px solid var(--border); font-size:12px; font-weight:600; color:var(--text);">
+              <span data-i18n="cfg_merge_btn">+ Merge .cfg</span>
+              <input id="cfgMergeInput" type="file" multiple accept=".cfg,.txt,.conf,.json,text/plain,application/json" style="display:none;" onchange="handleCfgFile(this, true)" />
             </label>
             <button class="secondary sm" data-i18n="cfg_paste_toggle" onclick="toggleCfgPaste()">Paste text</button>
             <button id="btnCfgClear" class="secondary sm" style="display:none;" data-i18n="cfg_clear" onclick="clearPrinterCfg()">Clear</button>
@@ -2166,8 +2178,9 @@ _PAGE_HTML = """<!DOCTYPE html>
       life_filament: 'Filament: ',
       life_prints: 'Prints: ',
       cfg_title: 'printer.cfg Analyzer (Bed Mesh & Calibrations)',
-      cfg_hint: 'Load your Klipper printer.cfg (e.g. from USB after 1_download_cfg.gcode) — analyzed 100% locally.',
+      cfg_hint: 'Load printer.cfg and/or printer_mutable.cfg (Klipper / Rinkhals / USB) — select one or both files, analyzed 100% locally.',
       cfg_load_btn: 'Load printer.cfg',
+      cfg_merge_btn: '+ Merge .cfg',
       cfg_paste_toggle: 'Paste text',
       cfg_clear: 'Clear',
       cfg_paste_ph: 'Paste printer.cfg contents (or [bed_mesh default] section)...',
@@ -2423,8 +2436,9 @@ _PAGE_HTML = """<!DOCTYPE html>
       life_filament: 'Пластик: ',
       life_prints: 'Печатей: ',
       cfg_title: 'Анализатор printer.cfg (карта стола и калибровки)',
-      cfg_hint: 'Загрузите printer.cfg (например, с флешки после 1_download_cfg.gcode) — всё анализируется локально.',
+      cfg_hint: 'Загрузите printer.cfg и/или printer_mutable.cfg (Klipper / Rinkhals / USB) — можно выбрать один или оба файла, анализ 100% локальный.',
       cfg_load_btn: 'Загрузить printer.cfg',
+      cfg_merge_btn: '+ Добавить .cfg',
       cfg_paste_toggle: 'Вставить текст',
       cfg_clear: 'Очистить',
       cfg_paste_ph: 'Вставьте содержимое printer.cfg (или секцию [bed_mesh default])...',
@@ -3924,8 +3938,10 @@ _PAGE_HTML = """<!DOCTYPE html>
         const col = Array.isArray(sl.color) && sl.color.length >= 3
           ? ('rgb(' + sl.color[0] + ',' + sl.color[1] + ',' + sl.color[2] + ')')
           : (typeof sl.color === 'string' && sl.color ? sl.color : '');
-        const empty = !mat && !col;
-        const swatch = col
+        const stVal = sl.status !== undefined && sl.status !== null ? Number(sl.status) : null;
+        const editVal = sl.edit_status !== undefined && sl.edit_status !== null ? Number(sl.edit_status) : null;
+        const empty = (!mat && !col) || editVal === 2 || (stVal !== null && stVal !== 5);
+        const swatch = (!empty && col)
           ? '<span style="display:inline-block;width:12px;height:12px;border-radius:50%;background:' + escapeHtml(col) + ';border:1px solid rgba(255,255,255,0.25);flex:none;"></span>'
           : '<span style="display:inline-block;width:12px;height:12px;border-radius:50%;border:1px dashed var(--muted);flex:none;"></span>';
         const hexCol = Array.isArray(sl.color) && sl.color.length >= 3
@@ -4875,6 +4891,7 @@ _PAGE_HTML = """<!DOCTYPE html>
   let _meshZoom = 1.0;
   let _meshModalOpen = false;
   let _meshResizeObs = null;
+  let _cfgSources = [];
   const _CFG_STORE_KEY = 'orcacubic_printer_cfg_v1';
 
   function toggleCfgPaste() {
@@ -4968,15 +4985,39 @@ _PAGE_HTML = """<!DOCTYPE html>
       if (_cfgMeshView === '3d') resetMeshCamera();
     });
   }
-  function handleCfgFile(input) {
-    const file = input && input.files && input.files[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = function() {
-      const text = String(reader.result || '');
-      loadPrinterCfgText(text, file.name);
-    };
-    reader.readAsText(file);
+  function handleCfgFile(input, mergeMode) {
+    const fileList = input && input.files ? Array.prototype.slice.call(input.files) : [];
+    if (!fileList.length) return;
+    if (fileList.length > 1) {
+      fileList.sort(function(a, b) {
+        const am = /mutable/i.test(String(a.name || '')) ? 1 : 0;
+        const bm = /mutable/i.test(String(b.name || '')) ? 1 : 0;
+        return am - bm;
+      });
+    }
+    const loaded = new Array(fileList.length);
+    let remaining = fileList.length;
+    fileList.forEach(function(file, idx) {
+      const reader = new FileReader();
+      reader.onload = function() {
+        loaded[idx] = { name: file.name || 'printer.cfg', text: String(reader.result || '') };
+        remaining -= 1;
+        if (remaining === 0) {
+          const nextSources = mergeMode ? _cfgSources.concat(loaded) : loaded;
+          loadPrinterCfgSources(nextSources, false);
+        }
+      };
+      reader.onerror = function() {
+        remaining -= 1;
+        if (remaining === 0) {
+          const ok = loaded.filter(Boolean);
+          if (ok.length) {
+            loadPrinterCfgSources(mergeMode ? _cfgSources.concat(ok) : ok, false);
+          }
+        }
+      };
+      reader.readAsText(file);
+    });
     input.value = '';
   }
   function analyzePastedCfg() {
@@ -4989,6 +5030,7 @@ _PAGE_HTML = """<!DOCTYPE html>
   }
   function clearPrinterCfg() {
     _cfgParsed = null;
+    _cfgSources = [];
     try { localStorage.removeItem(_CFG_STORE_KEY); } catch (e) {}
     const res = document.getElementById('cfgResult');
     if (res) res.style.display = 'none';
@@ -4996,8 +5038,107 @@ _PAGE_HTML = """<!DOCTYPE html>
     if (fn) fn.textContent = '';
     const clr = document.getElementById('btnCfgClear');
     if (clr) clr.style.display = 'none';
+    const mrg = document.getElementById('lblCfgMerge');
+    if (mrg) mrg.style.display = 'none';
+  }
+  function _extractMeshRowsFromVal(pointsVal, xCountRaw, yCountRaw) {
+    let rows = [];
+    if (Array.isArray(pointsVal)) {
+      if (pointsVal.length && Array.isArray(pointsVal[0])) {
+        pointsVal.forEach(function(r) {
+          const vals = r.map(function(v) { return parseFloat(v); }).filter(function(n) { return !isNaN(n); });
+          if (vals.length) rows.push(vals);
+        });
+      } else {
+        const flat = pointsVal.map(function(v) { return parseFloat(v); }).filter(function(n) { return !isNaN(n); });
+        if (flat.length) rows.push(flat);
+      }
+    } else if (typeof pointsVal === 'string') {
+      pointsVal.replace(/\\r\\n/g, '\\n').split('\\n').forEach(function(line) {
+        const vals = line.split(',').map(function(v) { return parseFloat(v.trim()); }).filter(function(n) { return !isNaN(n); });
+        if (vals.length) rows.push(vals);
+      });
+    }
+    if (rows.length === 1) {
+      const flat = rows[0];
+      const xc = parseInt(xCountRaw, 10) || Math.round(Math.sqrt(flat.length));
+      const yc = parseInt(yCountRaw, 10) || (xc > 0 ? Math.floor(flat.length / xc) : 0);
+      if (xc >= 2 && yc >= 2 && flat.length >= xc * yc) {
+        rows = [];
+        for (let r = 0; r < yc; r++) {
+          rows.push(flat.slice(r * xc, (r + 1) * xc));
+        }
+      }
+    }
+    if (rows.length >= 2 && rows[0].length >= 2) return rows;
+    return null;
+  }
+  function _parseJsonKlipperConfig(text) {
+    let obj;
+    try {
+      obj = JSON.parse(text);
+    } catch (e) {
+      return null;
+    }
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return null;
+    const sections = {};
+    const meshes = [];
+    function _addMeshObj(mName, mObj) {
+      if (!mObj || typeof mObj !== 'object' || Array.isArray(mObj)) return false;
+      if (mObj.points === undefined) return false;
+      const mp = (mObj.mesh_params && typeof mObj.mesh_params === 'object') ? mObj.mesh_params : mObj;
+      const rows = _extractMeshRowsFromVal(mObj.points, mp.x_count, mp.y_count);
+      if (!rows) return false;
+      meshes.push({
+        name: String(mName || 'default').trim() || 'default',
+        rows: rows,
+        min_x: parseFloat(mp.min_x),
+        max_x: parseFloat(mp.max_x),
+        min_y: parseFloat(mp.min_y),
+        max_y: parseFloat(mp.max_y),
+        algo: mp.algo || ''
+      });
+      return true;
+    }
+    Object.keys(obj).forEach(function(secName) {
+      const val = obj[secName];
+      if (!val || typeof val !== 'object' || Array.isArray(val)) return;
+      const cleanSec = secName.trim();
+      const sl = cleanSec.toLowerCase();
+      if (!sections[cleanSec]) sections[cleanSec] = {};
+      Object.keys(val).forEach(function(k) {
+        const kv = val[k];
+        if (kv !== null && kv !== undefined && (typeof kv === 'string' || typeof kv === 'number' || typeof kv === 'boolean')) {
+          sections[cleanSec][k.trim().toLowerCase()] = String(kv);
+        }
+      });
+      const isMeshSec = sl === 'bed_mesh' || sl.startsWith('bed_mesh ') || sl.startsWith('bed_mesh_') || sl.startsWith('besh_profile_');
+      if (isMeshSec) {
+        let baseName = 'default';
+        if (sl.startsWith('bed_mesh ')) baseName = cleanSec.slice(9).trim() || 'default';
+        else if (sl.startsWith('besh_profile_')) baseName = cleanSec.slice(13).trim() || 'default';
+        else if (sl.startsWith('bed_mesh_')) baseName = cleanSec.slice(9).trim() || 'default';
+        if (!_addMeshObj(baseName, val)) {
+          if (val.profiles && typeof val.profiles === 'object' && !Array.isArray(val.profiles)) {
+            Object.keys(val.profiles).forEach(function(pn) {
+              _addMeshObj(pn, val.profiles[pn]);
+            });
+          } else {
+            Object.keys(val).forEach(function(pn) {
+              _addMeshObj(pn, val[pn]);
+            });
+          }
+        }
+      }
+    });
+    return { sections: sections, meshes: meshes };
   }
   function parseKlipperConfig(text) {
+    const trimmedAll = String(text || '').trim();
+    if (trimmedAll.startsWith('{')) {
+      const jsonParsed = _parseJsonKlipperConfig(trimmedAll);
+      if (jsonParsed) return jsonParsed;
+    }
     const sections = {};
     let curSec = null;
     let curKey = null;
@@ -5045,24 +5186,8 @@ _PAGE_HTML = """<!DOCTYPE html>
       if (isMeshSec) {
         const s = sections[secName];
         if (!s.points) return;
-        let rows = [];
-        s.points.split('\\n').forEach(function(line) {
-          const vals = line.split(',').map(function(v) { return parseFloat(v.trim()); }).filter(function(n) { return !isNaN(n); });
-          if (vals.length) rows.push(vals);
-        });
-        // Anycubic KobraOS ([besh_profile_default]) stores all points in a single flat comma-separated line
-        if (rows.length === 1) {
-          const flat = rows[0];
-          const xc = parseInt(s.x_count, 10) || Math.round(Math.sqrt(flat.length));
-          const yc = parseInt(s.y_count, 10) || (xc > 0 ? Math.floor(flat.length / xc) : 0);
-          if (xc >= 2 && yc >= 2 && flat.length >= xc * yc) {
-            rows = [];
-            for (let r = 0; r < yc; r++) {
-              rows.push(flat.slice(r * xc, (r + 1) * xc));
-            }
-          }
-        }
-        if (rows.length >= 2 && rows[0].length >= 2) {
+        const rows = _extractMeshRowsFromVal(s.points, s.x_count, s.y_count);
+        if (rows) {
           let mName = 'default';
           if (sl.startsWith('bed_mesh ')) mName = secName.slice(9).trim() || 'default';
           else if (sl.startsWith('besh_profile_')) mName = secName.slice(13).trim() || 'default';
@@ -5078,6 +5203,22 @@ _PAGE_HTML = """<!DOCTYPE html>
           });
         }
       }
+    });
+    return { sections: sections, meshes: meshes };
+  }
+  function mergeParsedConfigs(base, overlay) {
+    const sections = {};
+    Object.keys(base.sections || {}).forEach(function(k) {
+      sections[k] = Object.assign({}, base.sections[k]);
+    });
+    Object.keys(overlay.sections || {}).forEach(function(k) {
+      sections[k] = Object.assign({}, sections[k] || {}, overlay.sections[k]);
+    });
+    const meshes = (base.meshes || []).slice();
+    (overlay.meshes || []).forEach(function(m) {
+      const idx = meshes.findIndex(function(x) { return x.name === m.name; });
+      if (idx !== -1) meshes[idx] = m;
+      else meshes.push(m);
     });
     return { sections: sections, meshes: meshes };
   }
@@ -5433,23 +5574,36 @@ _PAGE_HTML = """<!DOCTYPE html>
       return '<div class="stat"><div class="stat-label">' + escapeHtml(c.title) + '</div><div style="font-size:12px; margin-top:4px; line-height:1.5;">' + c.body + '</div></div>';
     }).join('');
   }
-  function loadPrinterCfgText(text, fileName, skipSave) {
-    const parsed = parseKlipperConfig(text);
-    if (!Object.keys(parsed.sections).length) {
+  function loadPrinterCfgSources(sources, skipSave) {
+    const validSources = [];
+    let merged = { sections: {}, meshes: [] };
+    (sources || []).forEach(function(src) {
+      if (!src || !src.text) return;
+      const p = parseKlipperConfig(src.text);
+      if (Object.keys(p.sections).length || p.meshes.length) {
+        validSources.push({ name: src.name || 'printer.cfg', text: src.text });
+        merged = mergeParsedConfigs(merged, p);
+      }
+    });
+    if (!Object.keys(merged.sections).length && !merged.meshes.length) {
       showBanner('err', t('cfg_no_data'));
       return;
     }
-    _cfgParsed = parsed;
+    _cfgSources = validSources;
+    _cfgParsed = merged;
+    const displayName = validSources.map(function(s) { return s.name; }).join(' + ') || 'printer.cfg';
     if (!skipSave) {
-      try { localStorage.setItem(_CFG_STORE_KEY, JSON.stringify({ name: fileName || 'printer.cfg', text: text })); } catch (e) {}
+      try { localStorage.setItem(_CFG_STORE_KEY, JSON.stringify({ name: displayName, sources: validSources })); } catch (e) {}
     }
     const fn = document.getElementById('cfgFileName');
-    if (fn) fn.textContent = fileName || 'printer.cfg';
+    if (fn) fn.textContent = displayName;
     const clr = document.getElementById('btnCfgClear');
     if (clr) clr.style.display = '';
+    const mrg = document.getElementById('lblCfgMerge');
+    if (mrg) mrg.style.display = 'inline-block';
     const sel = document.getElementById('cfgMeshSelect');
     if (sel) {
-      sel.innerHTML = parsed.meshes.map(function(m, i) {
+      sel.innerHTML = merged.meshes.map(function(m, i) {
         return '<option value="' + i + '">' + escapeHtml(m.name) + '</option>';
       }).join('');
     }
@@ -5457,6 +5611,9 @@ _PAGE_HTML = """<!DOCTYPE html>
     if (res) res.style.display = 'block';
     setMeshView(_cfgMeshView);
     renderCfgCalibrations();
+  }
+  function loadPrinterCfgText(text, fileName, skipSave) {
+    loadPrinterCfgSources([{ name: fileName || 'printer.cfg', text: text }], skipSave);
   }
 
   window.addEventListener('DOMContentLoaded', function() {
@@ -5466,7 +5623,11 @@ _PAGE_HTML = """<!DOCTYPE html>
     if (sideThumb) sideThumb.innerHTML = printerThumbHtml('', 32);
     try {
       const savedCfg = JSON.parse(localStorage.getItem(_CFG_STORE_KEY) || 'null');
-      if (savedCfg && savedCfg.text) loadPrinterCfgText(savedCfg.text, savedCfg.name, true);
+      if (savedCfg && Array.isArray(savedCfg.sources) && savedCfg.sources.length) {
+        loadPrinterCfgSources(savedCfg.sources, true);
+      } else if (savedCfg && savedCfg.text) {
+        loadPrinterCfgText(savedCfg.text, savedCfg.name, true);
+      }
     } catch (e) {}
     function _bootInit(attempt) {
       if (_stateReceived) return;
