@@ -194,6 +194,71 @@ def _normalize_rgb(raw: Any) -> List[int]:
     return [0, 0, 0]
 
 
+def _normalize_box_id(val: Any) -> Any:
+    try:
+        return int(val)
+    except (ValueError, TypeError):
+        return val
+
+
+def merge_multi_color_box(
+    existing: Optional[List[Dict[str, Any]]],
+    updates: Optional[List[Dict[str, Any]]],
+) -> List[Dict[str, Any]]:
+    """Merge multi_color_box lists by box id without dropping secondary ACE units.
+
+    Anycubic Cloud's /v2/printer/info only returns the first ACE unit on dual-ACE
+    setups (e.g. Kobra 3 Max V2 / Kobra 4 with 2x ACE 2 Pro), whereas
+    /work/printer/getPrinters returns every connected unit. Merging preserves all
+    units while applying fresher per-box updates (slots, drying_status, temp).
+    """
+    merged: List[Dict[str, Any]] = []
+    for box in existing or []:
+        if isinstance(box, dict):
+            copy = dict(box)
+            if isinstance(copy.get("drying_status"), dict):
+                copy["drying_status"] = dict(copy["drying_status"])
+            merged.append(copy)
+
+    for upd in updates or []:
+        if not isinstance(upd, dict):
+            continue
+        upd_id = _normalize_box_id(upd.get("id", 0))
+        target: Optional[Dict[str, Any]] = None
+        for box in merged:
+            if _normalize_box_id(box.get("id", 0)) == upd_id:
+                target = box
+                break
+        if target is None:
+            new_box = dict(upd)
+            if isinstance(new_box.get("drying_status"), dict):
+                new_box["drying_status"] = dict(new_box["drying_status"])
+            merged.append(new_box)
+        else:
+            for k, v in upd.items():
+                if k == "drying_status" and isinstance(v, dict):
+                    cur_ds = target.get("drying_status")
+                    merged_ds = dict(cur_ds) if isinstance(cur_ds, dict) else {}
+                    merged_ds.update(v)
+                    target["drying_status"] = merged_ds
+                elif k == "slots" and isinstance(v, list) and not v and target.get("slots"):
+                    continue
+                elif v is not None:
+                    target[k] = v
+
+    if len(merged) > 1:
+        def _sort_key(item_pair: tuple[int, Dict[str, Any]]) -> tuple[int, int]:
+            idx, box = item_pair
+            bid = _normalize_box_id(box.get("id", idx))
+            if isinstance(bid, int):
+                return (0, bid)
+            return (1, idx)
+
+        merged = [box for _, box in sorted(enumerate(merged), key=_sort_key)]
+
+    return merged
+
+
 def _is_slot_loaded(slot: Dict[str, Any]) -> bool:
     """Return True if an ACE / Kobra X rack slot physically holds a spool."""
     mat_raw = str(slot.get("type") or slot.get("material_type") or "").strip()
@@ -780,8 +845,10 @@ class AnycubicCloudClient:
                     live.img_url = p.img_url
                 if not live.type_function_ids and p.type_function_ids:
                     live.type_function_ids = list(p.type_function_ids)
-                if not live.multi_color_box and p.multi_color_box:
-                    live.multi_color_box = list(p.multi_color_box)
+                if p.multi_color_box or live.multi_color_box:
+                    live.multi_color_box = merge_multi_color_box(
+                        p.multi_color_box, live.multi_color_box
+                    )
                 if live.chamber_temp is None and p.chamber_temp is not None:
                     live.chamber_temp = p.chamber_temp
                 if live.target_chamber_temp is None and p.target_chamber_temp is not None:

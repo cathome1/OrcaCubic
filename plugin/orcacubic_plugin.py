@@ -7,7 +7,7 @@
 # name = "OrcaCubic (Anycubic Cloud)"
 # description = "Remote printing, live dashboard, WebRTC camera & timelapses for Anycubic Cloud FDM printers"
 # author = "cathome1"
-# version = "1.4.4"
+# version = "1.4.5"
 # ///
 
 """OrcaSlicer 2.5+ plugin for Anycubic Cloud (all Anycubic Cloud FDM printers)."""
@@ -763,11 +763,13 @@ class AnycubicPrinterAgent(orca.printer_agent.PrinterAgentBase):
                 task_settings["vibration_compensation"] = True
             ams_box_mapping: Optional[List[Dict[str, Any]]] = None
             if should_start_print and cfg.ace_auto_map:
-                mcb_for_map = printer.multi_color_box
+                mcb_for_map = list(printer.multi_color_box or [])
                 try:
                     live_printer = client.get_printer_status(printer.printer_id)
                     if live_printer.multi_color_box:
-                        mcb_for_map = live_printer.multi_color_box
+                        mcb_for_map = merge_multi_color_box(
+                            mcb_for_map, live_printer.multi_color_box
+                        )
                 except AnycubicError:
                     pass
                 if mcb_for_map:
@@ -1754,7 +1756,7 @@ _PAGE_HTML = """<!DOCTYPE html>
                 </div>
                 <div class="row" style="gap:8px; flex-wrap:wrap;">
                   <select id="aceDryBoxSelect" style="display:none; min-width:118px; padding:4px 8px; font-size:12px;" onchange="updateAceDryButtons()"></select>
-                  <input id="aceDryTemp" class="thermal-input" type="number" min="35" max="55" step="1" value="45" style="width:68px;" />
+                  <input id="aceDryTemp" class="thermal-input" type="number" min="35" max="70" step="1" value="45" style="width:68px;" />
                   <span class="sub">°C</span>
                   <input id="aceDryDur" class="thermal-input" type="number" min="30" max="1440" step="30" value="240" style="width:76px;" />
                   <span class="sub" data-i18n="ace_dry_min">min</span>
@@ -2878,9 +2880,27 @@ _PAGE_HTML = """<!DOCTYPE html>
     }
     return 0;
   }
+  function _maxAceDryTemp() {
+    const boxes = _getDryableAceBoxes();
+    const targetId = _selectedAceDryBoxId();
+    const relevant = (targetId === 'all' && boxes.length > 1)
+      ? boxes
+      : boxes.filter(function(b, bi) { return Number(b && b.id !== undefined ? b.id : bi) === targetId; });
+    const list = relevant.length ? relevant : boxes;
+    const hasAce2 = list.some(function(b) {
+      return b && b.model_id !== undefined && b.model_id !== null && Number(b.model_id) !== 40001;
+    });
+    return hasAce2 ? 65 : 55;
+  }
   function updateAceDryButtons() {
     const btnDryStart = document.getElementById('btnAceDryStart');
     const btnDryStop = document.getElementById('btnAceDryStop');
+    const tEl = document.getElementById('aceDryTemp');
+    const maxT = _maxAceDryTemp();
+    if (tEl) {
+      tEl.max = String(maxT);
+      if (parseInt(tEl.value, 10) > maxT) tEl.value = String(maxT);
+    }
     if (!btnDryStart || !btnDryStop) return;
     const boxes = _getDryableAceBoxes();
     const targetId = _selectedAceDryBoxId();
@@ -2896,9 +2916,10 @@ _PAGE_HTML = """<!DOCTYPE html>
     btnDryStop.style.display = isDrying ? '' : 'none';
   }
   function startAceDry() {
+    const maxT = _maxAceDryTemp();
     const tVal = parseInt((document.getElementById('aceDryTemp') || {}).value, 10) || 45;
     const dVal = parseInt((document.getElementById('aceDryDur') || {}).value, 10) || 240;
-    send({action: 'ace_dry_start', temp: Math.max(35, Math.min(55, tVal)), duration_min: Math.max(30, Math.min(1440, dVal)), box_id: _selectedAceDryBoxId()});
+    send({action: 'ace_dry_start', temp: Math.max(35, Math.min(maxT, tVal)), duration_min: Math.max(30, Math.min(1440, dVal)), box_id: _selectedAceDryBoxId()});
   }
   function stopAceDry() {
     send({action: 'ace_dry_stop', box_id: _selectedAceDryBoxId()});
@@ -3919,18 +3940,25 @@ _PAGE_HTML = """<!DOCTYPE html>
     const dryParts = [];
     dryableBoxes.forEach(function(box, bi) {
       const temp = box.temp !== undefined && box.temp !== null ? (Math.round(box.temp) + '°C') : '';
+      const hum = (box.humidity !== undefined && box.humidity !== null && Number(box.humidity) > 0)
+        ? (Math.round(Number(box.humidity)) + '%')
+        : '';
+      const envStr = [temp, hum].filter(Boolean).join(' ');
       const ds = box.drying_status || {};
       if (ds && Number(ds.status || 0) > 0) {
         const rem = Number(ds.remain_time || 0);
         const tgt = Number(ds.target_temp || 0);
         const pref = dryableBoxes.length > 1 ? ('ACE #' + (bi + 1) + ': ') : '';
         dryParts.push(pref + t('ace_drying') + (tgt ? (' ' + tgt + '°C') : '') + (rem ? (' · ' + rem + ' ' + t('min_short')) : ''));
-      } else if (temp) {
-        dryParts.push((dryableBoxes.length > 1 ? ('ACE #' + (bi + 1) + ' ') : '') + temp);
+      } else if (envStr) {
+        dryParts.push((dryableBoxes.length > 1 ? ('ACE #' + (bi + 1) + ' ') : '') + envStr);
       }
     });
     const html = [];
+    let aceUnitIdx = 0;
     boxes.forEach(function(box, bi) {
+      const boxId = box.id !== undefined ? Number(box.id) : bi;
+      if (boxId >= 0) aceUnitIdx += 1;
       const slots = Array.isArray(box.slots) ? box.slots : [];
       slots.forEach(function(sl, si) {
         const idx = sl.index !== undefined ? Number(sl.index) : si;
@@ -3947,13 +3975,13 @@ _PAGE_HTML = """<!DOCTYPE html>
         const hexCol = Array.isArray(sl.color) && sl.color.length >= 3
           ? ('#' + sl.color.slice(0, 3).map(function(v) { return Math.max(0, Math.min(255, Number(v) || 0)).toString(16).padStart(2, '0'); }).join(''))
           : '#00b894';
-        const boxId = box.id !== undefined ? Number(box.id) : bi;
         const displayNum = bi * 4 + idx + 1;
+        const unitPrefix = (dryableBoxes.length > 1 && boxId >= 0) ? ('ACE ' + aceUnitIdx + ' · ') : '';
         html.push(
           '<div class="stat" style="display:flex;align-items:center;gap:8px;padding:8px 10px;cursor:pointer;" onclick="openAceSlotEditor(' + boxId + ',' + idx + ',\\'' + escapeHtml(mat || 'PLA') + '\\',\\'' + hexCol + '\\',' + displayNum + ')">' +
           swatch +
           '<div style="min-width:0;">' +
-          '<div class="stat-label">#' + displayNum + ' ✎</div>' +
+          '<div class="stat-label">' + unitPrefix + '#' + displayNum + ' ✎</div>' +
           '<div style="font-size:12px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' +
           escapeHtml(empty ? t('ace_slot_empty') : (mat || 'Filament')) +
           '</div></div></div>'
@@ -5978,6 +6006,7 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
 
     def _on_mqtt_telemetry(self, printer_id: int, patch: Dict[str, Any]) -> None:
         patch = dict(patch)
+        mcb_full = patch.pop("multi_color_box", None)
         mcb_updates = patch.pop("multi_color_box_updates", None)
         live = self._mqtt_live.setdefault(printer_id, {})
         for k in (
@@ -5990,10 +6019,13 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
             "has_light",
             "aux_fan_pct",
             "chamber_fan_pct",
-            "multi_color_box",
         ):
             if k in patch:
                 live[k] = patch[k]
+        if mcb_full:
+            live["multi_color_box"] = merge_multi_color_box(
+                live.get("multi_color_box"), mcb_full
+            )
         if (patch.get("current_layer") or 0) > 0:
             live["current_layer"] = int(patch["current_layer"])
         if (patch.get("total_layers") or 0) > 0:
@@ -6007,6 +6039,10 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
         for item in self._printers:
             if item.get("printer_id") == printer_id:
                 item.update(patch)
+                if mcb_full:
+                    merged_mcb = merge_multi_color_box(item.get("multi_color_box"), mcb_full)
+                    item["multi_color_box"] = merged_mcb
+                    live["multi_color_box"] = merged_mcb
                 if mcb_updates:
                     merged_mcb = merge_multi_color_box(item.get("multi_color_box"), mcb_updates)
                     item["multi_color_box"] = merged_mcb
@@ -6185,8 +6221,8 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
                         cached_live["total_layers"] = int(item["total_layers"])
                 for k, v in cached_live.items():
                     if k == "multi_color_box":
-                        if not item.get("multi_color_box") and v:
-                            item[k] = v
+                        if v:
+                            item[k] = merge_multi_color_box(v, item.get("multi_color_box"))
                     elif k == "has_light":
                         if v:
                             item[k] = True
@@ -6588,8 +6624,8 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
                                 cached_live["total_layers"] = int(item["total_layers"])
                         for k, v in cached_live.items():
                             if k == "multi_color_box":
-                                if not item.get("multi_color_box") and v:
-                                    item[k] = v
+                                if v:
+                                    item[k] = merge_multi_color_box(v, item.get("multi_color_box"))
                             elif k == "has_light":
                                 if v:
                                     item[k] = True
@@ -6944,7 +6980,7 @@ class AnycubicCloudPage(orca.pages.PagesPluginCapabilityBase):
             cfg = load_config(path=_CONFIG_FILE)
             if not cfg.token:
                 return
-            temp = max(35, min(55, int(data.get("temp") or 45)))
+            temp = max(35, min(70, int(data.get("temp") or 45)))
             dur = max(30, min(1440, int(data.get("duration_min") or 240)))
             raw_box_id = data.get("box_id")
             is_all = raw_box_id in ("all", -1, "-1")

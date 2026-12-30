@@ -1302,14 +1302,23 @@ class OrcaCubicTelegramBot:
 
         lines = [self._t("ace_title", lang, name=_esc(p.get("name")))]
         rows: List[List[Dict[str, str]]] = []
+        dryable_boxes = [
+            b for b_i, b in enumerate(boxes)
+            if int(b.get("id") if b.get("id") is not None else b_i) >= 0
+        ]
+        ace_num = 0
         for b_idx, box in enumerate(boxes):
             box_id = int(box.get("id") if box.get("id") is not None else b_idx)
             if box_id >= 0:
+                ace_num += 1
                 dry_st = box.get("drying_status") or {}
                 dry_lbl = "ON" if dry_st.get("status") else "OFF"
                 if dry_st.get("temp"):
                     dry_lbl += f" ({dry_st.get('temp')}°C)"
-                lines.append(self._t("ace_dry_status", lang, status=dry_lbl))
+                if len(dryable_boxes) > 1:
+                    lines.append(f"<b>ACE #{ace_num}</b> — " + self._t("ace_dry_status", lang, status=dry_lbl))
+                else:
+                    lines.append(self._t("ace_dry_status", lang, status=dry_lbl))
             lines.append(self._t("ace_slot_pick", lang))
             slots = list(box.get("slots") or [])
             srow: List[Dict[str, str]] = []
@@ -1324,9 +1333,10 @@ class OrcaCubicTelegramBot:
                     or (slot_st is not None and str(slot_st) != "5")
                 )
                 mat = "—" if is_empty else raw_mat
+                disp_num = (b_idx * 4 + sid + 1) if len(boxes) > 1 else (sid + 1)
                 srow.append(
                     {
-                        "text": f"#{sid + 1} {mat}",
+                        "text": f"#{disp_num} {mat}",
                         "callback_data": f"ace:sl:{box_id}:{sid}",
                     }
                 )
@@ -1336,7 +1346,12 @@ class OrcaCubicTelegramBot:
             if srow:
                 rows.append(srow)
             if box_id >= 0:
-                rows.append([{"text": self._t("btn_drying", lang), "callback_data": f"ace:dry:{box_id}"}])
+                dry_btn_txt = (
+                    f"{self._t('btn_drying', lang)} (ACE #{ace_num})"
+                    if len(dryable_boxes) > 1
+                    else self._t("btn_drying", lang)
+                )
+                rows.append([{"text": dry_btn_txt, "callback_data": f"ace:dry:{box_id}"}])
 
         rows.append(
             [
@@ -2225,9 +2240,15 @@ class OrcaCubicTelegramBot:
                             if bid == box_id and b.get("model_id") is not None:
                                 model_id = int(b.get("model_id"))
                                 break
-                        client.start_ace_drying(pid, box_id, self._ace_dry_temp, self._ace_dry_dur, model_id=model_id)
+                        client.start_ace_drying(
+                            pid,
+                            temp=self._ace_dry_temp,
+                            duration_min=self._ace_dry_dur,
+                            box_id=box_id,
+                            model_id=model_id,
+                        )
                     else:
-                        client.stop_ace_drying(pid, box_id)
+                        client.stop_ace_drying(pid, box_id=box_id)
                     answer_telegram_callback(token, cb_id, self._t("done_sent", lang))
                     t_msg, kb = self._screen_ace_dry(cfg, box_id)
                 else:

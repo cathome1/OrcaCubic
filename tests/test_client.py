@@ -1180,7 +1180,7 @@ class TestSSLContextAudit(unittest.TestCase):
     def test_v130_config_preheat_maintenance_and_masked_notifications(self) -> None:
         import orcacubic
 
-        self.assertEqual(orcacubic.__version__, "1.4.4")
+        self.assertEqual(orcacubic.__version__, "1.4.5")
         with tempfile.TemporaryDirectory() as tmp:
             cfg_path = Path(tmp) / "config.json"
             cfg = OrcaCubicConfig(
@@ -1617,6 +1617,147 @@ class TestSSLContextAudit(unittest.TestCase):
         self.assertIn("#2 —", btn_texts)
         self.assertIn("#3 —", btn_texts)
         self.assertIn("#4 —", btn_texts)
+
+    def test_v145_dual_ace2_pro_merge_and_mapping(self) -> None:
+        from orcacubic.client import build_ams_box_mapping, merge_multi_color_box
+        from orcacubic.mqtt_client import merge_multi_color_box as mqtt_merge
+        from orcacubic.telegram_bot import OrcaCubicTelegramBot
+
+        self.assertIs(merge_multi_color_box, mqtt_merge)
+
+        ace1_list = {
+            "id": 0,
+            "model_id": 40002,
+            "temp": 24,
+            "humidity": 32,
+            "slots": [
+                {"index": 0, "type": "PLA", "color": [255, 255, 0], "status": 5, "edit_status": 1},
+                {"index": 1, "type": "PLA", "color": [255, 255, 255], "status": 4, "edit_status": 2},
+                {"index": 2, "type": "PLA", "color": [0, 0, 255], "status": 4, "edit_status": 2},
+                {"index": 3, "type": "PLA", "color": [0, 0, 0], "status": 5, "edit_status": 1},
+            ],
+        }
+        ace2_list = {
+            "id": 1,
+            "model_id": 40002,
+            "temp": 25,
+            "humidity": 35,
+            "slots": [
+                {"index": 0, "type": "PLA", "color": [0, 255, 0], "status": 5, "edit_status": 0},
+                {"index": 1, "type": "PLA", "color": [255, 0, 0], "status": 5, "edit_status": 1},
+                {"index": 2, "type": "PLA", "color": [128, 128, 128], "status": 4, "edit_status": 2},
+                {"index": 3, "type": "PLA", "color": [0, 255, 255], "status": 4, "edit_status": 2},
+            ],
+        }
+        # /v2/printer/info returns ONLY box 0 (real Anycubic Cloud behavior on dual ACE 2 Pro)
+        ace1_info = {
+            "id": 0,
+            "model_id": 40002,
+            "temp": 26,
+            "drying_status": {"status": 1, "target_temp": 65, "remain_time": 180},
+            "slots": ace1_list["slots"],
+        }
+
+        # 1. merge_multi_color_box preserves box 1 while updating box 0, protects non-empty slots, sorts by id
+        merged = merge_multi_color_box([ace2_list, ace1_list], [ace1_info])
+        self.assertEqual([b["id"] for b in merged], [0, 1])
+        self.assertEqual(merged[0]["temp"], 26)
+        self.assertEqual(merged[0]["humidity"], 32)
+        self.assertEqual(merged[0]["drying_status"]["target_temp"], 65)
+        self.assertEqual(len(merged[1]["slots"]), 4)
+
+        # Partial update with empty slots=[] must NOT wipe populated slots; temp=None must NOT wipe temp
+        merged_partial = merge_multi_color_box(
+            merged,
+            [{"id": 0, "temp": None, "slots": [], "drying_status": {"remain_time": 175}}],
+        )
+        self.assertEqual(len(merged_partial[0]["slots"]), 4)
+        self.assertEqual(merged_partial[0]["temp"], 26)
+        self.assertEqual(merged_partial[0]["drying_status"]["remain_time"], 175)
+        self.assertEqual(merged_partial[0]["drying_status"]["target_temp"], 65)
+
+        # 2. get_printers_with_live_status merges /work/printer/getPrinters (2 ACEs) + /v2/printer/info (1 ACE)
+        client = AnycubicCloudClient(token="tok_12345678901234567890")
+
+        def fake_urlopen(req, timeout=30, context=None):
+            url = req.full_url
+            if "/work/printer/getPrinters" in url:
+                return _FakeHTTPResponse(
+                    {
+                        "code": 1,
+                        "data": [
+                            {
+                                "id": 9001,
+                                "name": "Kobra 3 Max V2",
+                                "machine_name": "Anycubic Kobra 3 Max V2",
+                                "machine_type": 20028,
+                                "device_status": 1,
+                                "multi_color_box": [ace1_list, ace2_list],
+                            }
+                        ],
+                    }
+                )
+            if "/v2/printer/info" in url:
+                return _FakeHTTPResponse(
+                    {
+                        "code": 1,
+                        "data": {
+                            "id": 9001,
+                            "name": "Kobra 3 Max V2",
+                            "device_status": 1,
+                            "multi_color_box": [ace1_info],
+                        },
+                    }
+                )
+            return _FakeHTTPResponse({"code": 1, "data": {}})
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            printers = client.get_printers_with_live_status()
+
+        self.assertEqual(len(printers), 1)
+        self.assertEqual([b["id"] for b in printers[0].multi_color_box], [0, 1])
+        self.assertEqual(printers[0].multi_color_box[0]["temp"], 26)
+        self.assertEqual(printers[0].multi_color_box[1]["humidity"], 35)
+
+        # 3. Issue #5 exact scenario: Yellow (ACE#1 slot#1 -> 0), Black (ACE#1 slot#4 -> 3), Red (ACE#2 slot#2 -> 5)
+        paint_info = [
+            {"paint_index": 0, "material_type": "PLA", "paint_color": [255, 255, 0]},
+            {"paint_index": 1, "material_type": "PLA", "paint_color": [0, 0, 0]},
+            {"paint_index": 2, "material_type": "PLA", "paint_color": [255, 0, 0]},
+        ]
+        mapping = build_ams_box_mapping(paint_info, printers[0].multi_color_box)
+        self.assertEqual([m["ams_index"] for m in mapping], [0, 3, 5])
+
+        # 4. ACE 2 Pro drying allows 65C (model_id != 40001)
+        sent: list[dict] = []
+
+        def fake_dry_urlopen(req, timeout=30, context=None):
+            sent.append(json.loads(req.data.decode("utf-8")))
+            return _FakeHTTPResponse({"code": 1, "data": {}})
+
+        with mock.patch("urllib.request.urlopen", side_effect=fake_dry_urlopen):
+            client.start_ace_drying(9001, temp=65, duration_min=240, box_id=1, model_id=40002)
+        self.assertEqual(sent[0]["data"]["multi_color_box"][0]["id"], 1)
+        self.assertEqual(sent[0]["data"]["multi_color_box"][0]["drying_status"]["target_temp"], 65)
+
+        # 5. Telegram bot _screen_ace shows both ACE #1 (#1..#4) and ACE #2 (#5..#8) with distinct buttons
+        cfg = OrcaCubicConfig(token="tok_12345678901234567890", telegram_bot_lang="en")
+        dual_printers = [{"printer_id": 9001, "name": "Kobra 3 Max V2", "multi_color_box": merged}]
+        bot = OrcaCubicTelegramBot(
+            load_cfg=lambda: cfg,
+            save_cfg=lambda c: None,
+            get_printers_snapshot=lambda: dual_printers,
+            refresh_printers=lambda: dual_printers,
+            request_snapshot=lambda auto_open: (None, "no_camera"),
+        )
+        txt, kb = bot._screen_ace(cfg)
+        self.assertIn("ACE #1", txt)
+        self.assertIn("ACE #2", txt)
+        kb_json = json.dumps(kb)
+        self.assertIn("ace:sl:1:1", kb_json)
+        self.assertIn("#6 PLA", kb_json)
+        self.assertIn("ace:dry:0", kb_json)
+        self.assertIn("ace:dry:1", kb_json)
 
 
 if __name__ == "__main__":

@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from .client import build_ssl_context
 
-_UA = "OrcaCubic/1.4.4"
+_UA = "OrcaCubic/1.4.5"
 
 _DISCORD_PREFIXES = (
     "https://discord.com/api/webhooks/",

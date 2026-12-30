@@ -21,6 +21,8 @@ import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from .client import merge_multi_color_box
+
 MQTT_HOST = "mqtt-universe.anycubic.com"
 MQTT_PORT = 8883
 MQTT_KEEPALIVE = 45
@@ -152,51 +154,6 @@ def _read_packet(sock: socket.socket) -> Tuple[int, bytes]:
             raise ValueError("Malformed MQTT remaining length")
     payload = _recv_exact(sock, rem_len) if rem_len > 0 else b""
     return first, payload
-
-
-def _normalize_box_id(val: Any) -> Any:
-    try:
-        return int(val)
-    except (ValueError, TypeError):
-        return val
-
-
-def merge_multi_color_box(
-    existing: List[Dict[str, Any]], updates: List[Dict[str, Any]]
-) -> List[Dict[str, Any]]:
-    """Merge partial MQTT multiColorBox updates into an existing box list by box id."""
-    merged: List[Dict[str, Any]] = []
-    for box in existing:
-        if isinstance(box, dict):
-            copy = dict(box)
-            if isinstance(copy.get("drying_status"), dict):
-                copy["drying_status"] = dict(copy["drying_status"])
-            merged.append(copy)
-
-    for upd in updates:
-        if not isinstance(upd, dict):
-            continue
-        upd_id = _normalize_box_id(upd.get("id", 0))
-        target: Optional[Dict[str, Any]] = None
-        for box in merged:
-            if _normalize_box_id(box.get("id", 0)) == upd_id:
-                target = box
-                break
-        if target is None:
-            new_box = dict(upd)
-            if isinstance(new_box.get("drying_status"), dict):
-                new_box["drying_status"] = dict(new_box["drying_status"])
-            merged.append(new_box)
-        else:
-            for k, v in upd.items():
-                if k == "drying_status" and isinstance(v, dict):
-                    cur_ds = target.get("drying_status")
-                    merged_ds = dict(cur_ds) if isinstance(cur_ds, dict) else {}
-                    merged_ds.update(v)
-                    target["drying_status"] = merged_ds
-                elif v is not None:
-                    target[k] = v
-    return merged
 
 
 def parse_mqtt_telemetry(payload_dict: Dict[str, Any]) -> Dict[str, Any]:
