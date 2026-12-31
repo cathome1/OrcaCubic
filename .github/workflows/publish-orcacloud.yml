@@ -1,0 +1,57 @@
+name: Publish to OrcaCloud
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  PUBLISH_URL: "https://api.orcaslicer.com/api/v1/plugin-publish/plugins/33add895-117e-47ea-a4b1-b0d2650b5e0c/releases"
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run tests and build wheel
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s tests
+          python3 scripts/build_wheel.py
+          version="${GITHUB_REF_NAME#v}"
+          expected="dist/orcacubic-${version}-py3-none-any.whl"
+          if [ ! -f "$expected" ]; then
+            echo "Expected wheel not found: $expected" >&2
+            ls -la dist/ >&2 || true
+            exit 1
+          fi
+
+      - name: Publish release to OrcaCloud
+        run: |
+          set -euo pipefail
+          oidc_token="$(curl -sS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=orcacloud" | jq -r .value)"
+          version="${GITHUB_REF_NAME#v}"
+          changelog="$(jq -r '.release.body // ""' "$GITHUB_EVENT_PATH" | head -c 4000)"
+          metadata="$(jq -cn --arg version "$version" --arg changelog "$changelog" \
+            '{version: $version} + (if $changelog == "" then {} else {changelog: $changelog} end)')"
+          wheel="dist/orcacubic-${version}-py3-none-any.whl"
+          status="$(curl -sS -o response.json -w '%{http_code}' \
+            -H "Authorization: Bearer $oidc_token" \
+            -F "metadata=$metadata" \
+            -F "files=@$wheel" \
+            "$PUBLISH_URL")"
+          if [ "$status" != "201" ]; then
+            echo "Publish failed with HTTP $status" >&2
+            jq -c '.error // .' response.json >&2 || true
+            exit 1
+          fi
+          jq -c --arg status "$status" '{status: $status, version}' response.json
