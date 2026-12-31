@@ -46,7 +46,7 @@ jobs:
           wheel="dist/orcacubic-${version}-py3-none-any.whl"
           status="$(curl -sS -o response.json -w '%{http_code}' \
             -H "Authorization: Bearer $oidc_token" \
-            -F "metadata=$metadata" \
+            --form-string "metadata=$metadata" \
             -F "files=@$wheel" \
             "$PUBLISH_URL")"
           if [ "$status" != "201" ]; then
